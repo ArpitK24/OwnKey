@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdirSync, writeFileSync } from 'fs';
+import { mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { ownkey, makeHome } from '../helpers/cli';
 import { startMockGitHub } from '../helpers/mock-github';
@@ -285,6 +285,22 @@ describe('ownkey pr', () => {
             expect(confirmed.stderr).toContain('confirmed issues');
         } finally {
             model.state.verificationLimit = Infinity;
+        }
+    });
+
+    it('applies path filters to the PR summary prompt as well as the review', async () => {
+        const config = join(repo, '.ownkey.yml');
+        writeFileSync(config, 'reviews:\n  path_filters: ["!src/retry.js"]\n');
+        const start = model.state.prompts.length;
+        try {
+            const result = await ownkey(['pr', 'review', '--base', 'main'], { home, cwd: repo, env });
+            expect(result.code, result.out).toBe(0);
+            const prompts = model.state.prompts.slice(start);
+            expect(prompts.some((prompt) => prompt.includes('overview of a pull request'))).toBe(true);
+            expect(prompts.every((prompt) => !prompt.includes('export const pageSize = 0'))).toBe(true);
+            expect(result.stdout).toContain('1 changed file was not reviewed');
+        } finally {
+            unlinkSync(config);
         }
     });
 
