@@ -161,9 +161,12 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
     const scope: ReviewScope = incremental ? { kind: 'base', ref: short(state.reviewed!), mergeBase: state.reviewed! } : fullScope;
     const range = incremental ? `${short(state.reviewed!)}..${short(headSha)}` : pull ? `pull request #${pull.number}` : `${o.base}...HEAD`;
 
-    const prChanges = collectChanges(root, fullScope);
-    const target = await prepareReview(root, scope, o.maxFiles ?? config.reviews.maxFiles ?? 25, config.reviews.pathFilters);
-    const skippedFiles = target.changes.files.length - target.selected.length;
+    const maxFiles = o.maxFiles ?? config.reviews.maxFiles ?? 25;
+    const target = await prepareReview(root, scope, maxFiles, config.reviews.pathFilters);
+    const fullTarget = incremental ? await prepareReview(root, fullScope, maxFiles, config.reviews.pathFilters) : target;
+    const prChanges = fullTarget.changes;
+    const inlineChanges = incremental ? collectChanges(root, fullScope, target.selected) : prChanges;
+    const skippedFiles = target.changedFileCount - target.selected.length;
 
     const wantSummary = config.reviews.summary && prChanges.files.length > 0;
     log(`Reviewing ${target.selected.length} file${target.selected.length === 1 ? '' : 's'} in ${range}${wantSummary ? ', and summarizing the pull request' : ''}`);
@@ -210,7 +213,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
             repeated++;
             continue;
         }
-        const line = config.reviews.inlineComments ? nearestCommentable(prChanges.changedLines, f.filePath, f.line) : undefined;
+        const line = config.reviews.inlineComments ? nearestCommentable(inlineChanges.changedLines, f.filePath, f.line) : undefined;
         if (line === undefined) {
             outside.push(f);
             continue;
@@ -218,7 +221,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
         const anchored = { ...f, line };
         let suggestion = toSuggestedChange(f.diff, fileLines(f.filePath));
         // A suggestion must sit wholly inside one hunk of the pull request diff
-        if (suggestion && !rangeCommentable(prChanges.changedLines, f.filePath, suggestion.start, suggestion.end)) suggestion = undefined;
+        if (suggestion && !rangeCommentable(inlineChanges.changedLines, f.filePath, suggestion.start, suggestion.end)) suggestion = undefined;
         const comment: NewReviewComment = suggestion
             ? {
                   path: f.filePath,
@@ -424,17 +427,16 @@ export async function handleConversation(o: ConversationOptions): Promise<Conver
             const pull = await o.client.getPull(pr);
             ensurePullCheckout(o.root, pull, log);
             const fullScope = resolveScope(o.root, { base: pull.base.sha });
-            const changes = collectChanges(o.root, fullScope);
             const config = loadRepoConfig(o.root);
-            const target = await prepareReview(o.root, fullScope, 1000, []);
+            const target = await prepareReview(o.root, fullScope, config.reviews.maxFiles ?? 25, config.reviews.pathFilters);
+            const changes = target.changes;
             const tools = new RepoTools(o.root, fullScope, target.metadata.keys(), new Set(changes.files));
 
             const parts: string[] = [`Pull request #${pr}: ${pull.title}`];
             if (pull.body?.trim()) parts.push(`Description:\n${pull.body.trim().slice(0, 3000)}`);
-            if (inThread) {
+            if (inThread && target.selected.includes(comment.path)) {
                 const thread = (await o.client.listReviewComments(pr)).filter((c) => c.id === threadRoot || c.in_reply_to_id === threadRoot);
                 parts.push(`The question is in a review thread on ${comment.path} line ${comment.line ?? comment.original_line ?? '?'}.`);
-                if (comment.diff_hunk) parts.push('```diff\n' + String(comment.diff_hunk) + '\n```');
                 const history = thread
                     .filter((c) => c.id !== comment.id)
                     .map((c) => `${c.user?.login ?? 'someone'}: ${c.body.replace(/<!--[\s\S]*?-->/g, '').trim()}`)

@@ -174,6 +174,27 @@ describe('ownkey review', () => {
         git(repo, 'checkout', '--', 'src/total.js');
     });
 
+    it('keeps filtered and capped paths out of the diff and repository lookups', async () => {
+        const filters = join(repo, '.ownkey.yml');
+        writeFileSync(filters, 'reviews:\n  path_filters: ["!src/filtered.js"]\n');
+        writeFileSync(join(repo, 'src', 'a[1].js'), 'export const included = "REVIEW_THIS";\n');
+        writeFileSync(join(repo, 'src', 'filtered.js'), 'export const filtered = "FILTER_THIS";\n');
+        writeFileSync(join(repo, 'src', 'z-capped.js'), 'export const capped = "CAP_THIS";\n');
+        git(repo, 'add', 'src');
+        const start = mock.state.requests.length;
+        mock.state.script = [
+            JSON.stringify({ calls: [{ tool: 'read_file', args: { path: 'src/filtered.js' } }, { tool: 'read_file', args: { path: 'src/z-capped.js' } }] }),
+            '[]',
+        ];
+        const result = await ownkey(['review', '--staged', '--format', 'json', '--max-files', '1'], { home, cwd: repo });
+        expect(result.code, result.out).toBe(0);
+        const requests = JSON.stringify(mock.state.requests.slice(start));
+        expect(requests).toContain('REVIEW_THIS');
+        expect(requests).toContain('not an available file');
+        expect(requests).not.toContain('FILTER_THIS');
+        expect(requests).not.toContain('CAP_THIS');
+    });
+
     it('explains when run outside a git repository', async () => {
         const r = await ownkey(['review'], { home, cwd: home });
         expect(r.code).toBe(2);
