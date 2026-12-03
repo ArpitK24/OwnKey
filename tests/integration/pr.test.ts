@@ -298,7 +298,7 @@ describe('ownkey pr', () => {
             const prompts = model.state.prompts.slice(start);
             expect(prompts.some((prompt) => prompt.includes('overview of a pull request'))).toBe(true);
             expect(prompts.every((prompt) => !prompt.includes('export const pageSize = 0'))).toBe(true);
-            expect(result.stdout).toContain('1 changed file was not reviewed');
+            expect(result.stdout).toContain('Selected 2 of 3 changed files (1 excluded, 0 over the file limit).');
         } finally {
             unlinkSync(config);
         }

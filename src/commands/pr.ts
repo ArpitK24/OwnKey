@@ -92,7 +92,7 @@ const reviewSub = new Command('review')
             });
 
             if (options.jsonOutput) writeFileSync(options.jsonOutput, JSON.stringify(result, null, 2) + '\n', 'utf-8');
-            if (options.sarifOutput) writeFileSync(options.sarifOutput, JSON.stringify(toSarif(result.findings, packageVersion()), null, 2) + '\n', 'utf-8');
+            if (options.sarifOutput) writeFileSync(options.sarifOutput, JSON.stringify(toSarif(result.findings, packageVersion(), result.coverage), null, 2) + '\n', 'utf-8');
 
             if (result.skipped) {
                 say(`Skipped: ${result.skipped}.`);

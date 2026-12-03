@@ -189,10 +189,22 @@ describe('ownkey review', () => {
         const result = await ownkey(['review', '--staged', '--format', 'json', '--max-files', '1'], { home, cwd: repo });
         expect(result.code, result.out).toBe(0);
         const requests = JSON.stringify(mock.state.requests.slice(start));
+        expect(JSON.parse(result.stdout).coverage).toMatchObject({ selected: 1, excluded: 1 });
+        expect(JSON.parse(result.stdout).coverage.overLimit).toBeGreaterThan(0);
         expect(requests).toContain('REVIEW_THIS');
         expect(requests).toContain('not an available file');
         expect(requests).not.toContain('FILTER_THIS');
         expect(requests).not.toContain('CAP_THIS');
+    });
+
+    it('reports zero review coverage when every changed file is excluded', async () => {
+        writeFileSync(join(repo, '.ownkey.yml'), 'reviews:\n  path_filters: ["!src/**"]\n');
+        const before = mock.state.requests.length;
+        const result = await ownkey(['review', '--staged', '--format', 'markdown'], { home, cwd: repo });
+        expect(result.code, result.out).toBe(0);
+        expect(result.stdout).toContain('No changed files were selected for review');
+        expect(result.stdout).not.toContain('No issues found');
+        expect(mock.state.requests).toHaveLength(before);
     });
 
     it('explains when run outside a git repository', async () => {

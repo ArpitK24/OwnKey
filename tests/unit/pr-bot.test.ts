@@ -113,10 +113,10 @@ describe('bot state and summary comment', () => {
     });
 
     it('says when there is nothing new and when files were skipped', () => {
-        const body = renderSummaryComment({ walkthrough: true, posted: [], outside: [], unverified: [], repeated: 2, range: 'abc..def', incremental: true, model: 'm', state: {}, reviewedFiles: 1, skippedFiles: 3, paused: true });
+        const body = renderSummaryComment({ walkthrough: true, posted: [], outside: [], unverified: [], repeated: 2, range: 'abc..def', incremental: true, model: 'm', state: {}, coverage: { changed: 4, selected: 1, excluded: 2, overLimit: 1 }, paused: true });
         expect(body.startsWith(SUMMARY_MARKER)).toBe(true);
-        expect(body).toContain('No new issues in the changes in abc..def. 2 earlier findings still stand');
-        expect(body).toContain('3 changed files were not reviewed');
+        expect(body).toContain('No new confirmed findings in selected files in the changes in abc..def. 2 earlier findings still stand');
+        expect(body).toContain('Selected 1 of 4 changed files (2 excluded, 1 over the file limit).');
         expect(body).toContain('Automatic reviews are paused');
     });
 });
