@@ -17,8 +17,10 @@ export interface CaseResult {
     kind: 'bug' | 'control';
     /** Bug cases: the planted defect was reported */
     caught: boolean;
-    /** Findings that matched the planted defect */
+    /** At most one match per planted defect. */
     matched: number;
+    /** Additional findings for the same planted defect. */
+    duplicates: number;
     /** Unmatched findings at medium or above (false alarms on controls, noise on bug cases) */
     noise: number;
     findings: BenchFinding[];
@@ -31,9 +33,11 @@ export interface BenchSummary {
     caught: number;
     /** caught / bugCases */
     recall: number;
-    /** matched findings / (matched + noise) over all cases; 1 when nothing was reported */
+    /** Unique matches divided by matches, duplicates, and noise. */
     precision: number;
+    duplicates: number;
     controlCases: number;
+    controlsClean: number;
     /** Control cases with at least one false alarm */
     controlsFlagged: number;
     errors: number;
@@ -60,18 +64,20 @@ export function matchesPlanted(c: BenchCase, f: BenchFinding): boolean {
 }
 
 export function scoreCase(c: BenchCase, findings: BenchFinding[], durationMs = 0, error?: string): CaseResult {
-    let matched = 0;
+    let matchCount = 0;
     let noise = 0;
-    for (const f of findings) {
-        if (matchesPlanted(c, f)) matched++;
-        else if (meetsSeverity(f.severity, NOISE_SEVERITY)) noise++;
+    for (const finding of findings) {
+        if (matchesPlanted(c, finding)) matchCount++;
+        else if (meetsSeverity(finding.severity, NOISE_SEVERITY)) noise++;
     }
+    const matched = Math.min(matchCount, 1);
     return {
         id: c.id,
         title: c.title,
         kind: c.expect ? 'bug' : 'control',
         caught: matched > 0,
         matched,
+        duplicates: matchCount - matched,
         noise,
         findings,
         error,
@@ -85,12 +91,16 @@ export function summarize(results: CaseResult[]): BenchSummary {
     const caught = bugs.filter((r) => r.caught).length;
     const matched = results.reduce((n, r) => n + r.matched, 0);
     const noise = results.reduce((n, r) => n + r.noise, 0);
+    const duplicates = results.reduce((n, r) => n + r.duplicates, 0);
+    const reports = matched + noise + duplicates;
     return {
         bugCases: bugs.length,
         caught,
         recall: bugs.length ? caught / bugs.length : 0,
-        precision: matched + noise ? matched / (matched + noise) : 1,
+        precision: reports ? matched / reports : 1,
+        duplicates,
         controlCases: controls.length,
+        controlsClean: controls.filter((r) => !r.error && r.noise === 0).length,
         controlsFlagged: controls.filter((r) => r.noise > 0).length,
         errors: results.filter((r) => r.error).length,
     };

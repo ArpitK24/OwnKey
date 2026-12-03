@@ -46,6 +46,20 @@ describe('bench scoring', () => {
         expect(r).toMatchObject({ caught: true, matched: 1, noise: 1, kind: 'bug' });
     });
 
+    it('charges duplicate reports to precision while counting the defect once', () => {
+        const result = scoreCase(offByOne, [f({}), f({ line: plantedLine(offByOne) + 1 }), f({ type: 'style' })]);
+        expect(result).toMatchObject({ caught: true, matched: 1, duplicates: 1, noise: 1 });
+        expect(summarize([result])).toMatchObject({ recall: 1, precision: 1 / 3, duplicates: 1 });
+    });
+
+    it('does not count a failed control as clean', () => {
+        expect(summarize([scoreCase(control, [], 10, 'timeout')])).toMatchObject({
+            controlsClean: 0,
+            controlCases: 1,
+            errors: 1,
+        });
+    });
+
     it('summarizes recall, precision, and flagged controls', () => {
         const s = summarize([
             scoreCase(offByOne, [f({})]),
