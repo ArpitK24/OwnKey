@@ -1,4 +1,5 @@
-import type { Finding } from '../review/report.js';
+import type { ReviewCoverage } from '../review/run.js';
+import { coverageMessage, type Finding } from '../review/report.js';
 import type { PullSummary } from './summary.js';
 
 /** Marks OwnKey's summary comment; the same marker 1.1 used, so old comments are updated in place. */
@@ -61,9 +62,7 @@ export interface SummaryCommentInput {
     incremental: boolean;
     model: string;
     state: BotState;
-    /** Files reviewed this run, and files skipped by limits or filters */
-    reviewedFiles: number;
-    skippedFiles: number;
+    coverage: ReviewCoverage;
     paused?: boolean;
     note?: string;
 }
@@ -94,8 +93,9 @@ export function renderSummaryComment(input: SummaryCommentInput): string {
     out.push('### Findings', '');
     const scope = input.incremental ? `the changes in ${input.range}` : input.range;
     if (input.note) out.push(input.note, '');
+    else if (input.coverage.changed && !input.coverage.selected) out.push('No changed files were selected for review.', '');
     else if (!input.posted.length && !input.outside.length) {
-        const result = input.unverified.length ? 'No new confirmed findings' : 'No new issues';
+        const result = input.unverified.length || input.coverage.selected < input.coverage.changed ? 'No new confirmed findings in selected files' : 'No new issues';
         out.push(`${result} in ${scope}.${input.repeated ? ` ${plural(input.repeated, 'earlier finding')} still ${input.repeated === 1 ? 'stands' : 'stand'} in ${input.repeated === 1 ? 'its thread' : 'their threads'}.` : ''}`, '');
     } else {
         const all = [...input.posted, ...input.outside];
@@ -116,10 +116,10 @@ export function renderSummaryComment(input: SummaryCommentInput): string {
         for (const f of input.unverified) out.push(`| ${f.severity} | \`${f.filePath}:${f.line}\` | ${cell(f.content)} |`);
         out.push('');
     }
-    if (input.skippedFiles) out.push(`> ${plural(input.skippedFiles, 'changed file')} ${input.skippedFiles === 1 ? 'was' : 'were'} not reviewed (path filters, ignore rules, or the file limit).`, '');
+    out.push(coverageMessage(input.coverage), '');
 
     out.push(
-        `<sub>Reviewed ${plural(input.reviewedFiles, 'file')} in ${input.range} with \`${input.model}\`${input.incremental ? ' (incremental)' : ''}. ` +
+        `<sub>Review scope ${input.range} with \`${input.model}\`${input.incremental ? ' (incremental)' : ''}. ` +
             'Reply with `@ownkey <question>` to ask about the code, or `@ownkey help` for commands. ' +
             'Configure with <code>.ownkey.yml</code>. Powered by <a href="https://github.com/ArpitK24/OwnKey">OwnKey</a> on your own model key.</sub>'
     );

@@ -13,9 +13,9 @@ import { configManager } from '../config/manager.js';
 import { meetsSeverity, parseSeverity } from '../utils/severity.js';
 import { persistSuggestions } from '../core/persist.js';
 import { describeScope, gitRoot, resolveScope } from '../core/review/git.js';
-import { analyzeChanges, prepareReview } from '../core/review/run.js';
+import { analyzeChanges, prepareReview, reviewCoverage, type ReviewCoverage } from '../core/review/run.js';
 import { loadRepoConfig } from '../config/repo-config.js';
-import { Finding, anchorLine, sortFindings, toMarkdown, toSarif, tripsSeverityGate } from '../core/review/report.js';
+import { Finding, anchorLine, sortFindings, toMarkdown, toSarif, tripsSeverityGate, coverageMessage } from '../core/review/report.js';
 
 const FORMATS = ['text', 'markdown', 'json', 'sarif'] as const;
 type Format = (typeof FORMATS)[number];
@@ -63,21 +63,22 @@ export const reviewCommand = new Command('review')
             const scopeLabel = describeScope(scope);
             const maxFiles = parseInt(options.maxFiles ?? '', 10) || repoConfig.reviews.maxFiles || 25;
             const target = await prepareReview(root, scope, maxFiles, repoConfig.reviews.pathFilters);
-            const { changes, reviewable: files, selected } = target;
+            const { changes, selected } = target;
+            const coverage = reviewCoverage(target);
 
-            if (files.length === 0) {
-                say(chalk.green(`\n  Nothing to review in ${scopeLabel}.\n`));
-                await emit([], format, options.output, scopeLabel, config.activeProvider);
-                await writeExtras([], options, scopeLabel, config.activeProvider);
+            if (selected.length === 0) {
+                say(coverage.changed ? chalk.yellow(coverageMessage(coverage)) : chalk.green(`\n  Nothing to review in ${scopeLabel}.\n`));
+                await emit([], format, options.output, scopeLabel, config.activeProvider, coverage);
+                await writeExtras([], options, scopeLabel, config.activeProvider, coverage);
                 return;
             }
 
             const provider = await AIProviderFactory.createProvider();
             const model = provider.getModel();
-            const skipped = files.length - selected.length;
             const mark = !machine && process.stdout.isTTY && keeperShown() ? `${paintKeeper('idle')}  ` : '';
             say('');
-            say(`${mark}${chalk.bold('Reviewing')} ${selected.length} file${selected.length === 1 ? '' : 's'} ${chalk.gray('in')} ${scopeLabel} ${chalk.gray('with')} ${chalk.cyan(`${config.activeProvider}/${model}`)}` + (skipped ? chalk.yellow(`  (${skipped} skipped by --max-files)`) : ''));
+            say(`${mark}${chalk.bold('Reviewing')} ${selected.length} file${selected.length === 1 ? '' : 's'} ${chalk.gray('in')} ${scopeLabel} ${chalk.gray('with')} ${chalk.cyan(`${config.activeProvider}/${model}`)}`);
+            if (coverage.selected < coverage.changed) say(chalk.yellow(`  ${coverageMessage(coverage)}`));
             const shown = selected.slice(0, 8);
             say(chalk.gray(`  ${shown.join('  ')}${selected.length > shown.length ? `  +${selected.length - shown.length} more` : ''}`));
             say('');
@@ -118,7 +119,9 @@ export const reviewCommand = new Command('review')
                 const meta = chalk.gray(`${secs}s${options.quick ? '' : ` · ${status.lookups} lookup${status.lookups === 1 ? '' : 's'}`} · ${config.activeProvider}/${model}`);
                 const pose = findings.length
                     ? keeperPose('found', `${chalk.bold(`${findings.length} finding${findings.length === 1 ? '' : 's'}`)}  ${severityCounts(findings)}`, [meta, ...(findings.some((f) => f.diff?.trim()) ? [chalk.gray('Apply a fix with ownkey apply <id>, or all of them with ownkey apply --all')] : [])])
-                    : keeperPose('clean', `${chalk.bold.green('All clear')}  ${chalk.gray(`no issues in ${scopeLabel}`)}`, [meta]);
+                    : coverage.selected < coverage.changed
+                      ? keeperPose('clean', chalk.bold('No findings in selected files'), [meta])
+                      : keeperPose('clean', `${chalk.bold.green('All clear')}  ${chalk.gray(`no issues in ${scopeLabel}`)}`, [meta]);
                 console.log('\n' + pose.join('\n') + '\n');
             }
 
@@ -126,8 +129,8 @@ export const reviewCommand = new Command('review')
             if (unverifiedCount) say(chalk.yellow(`  Unverified findings: ${unverifiedCount}. Only confirmed findings can trigger the severity gate.`));
             reportKeeperMood(findings.length ? 'found' : 'clean');
             const modelLabel = `${config.activeProvider}/${model}`;
-            await emit(findings, format, options.output, scopeLabel, modelLabel);
-            await writeExtras(findings, options, scopeLabel, modelLabel);
+            await emit(findings, format, options.output, scopeLabel, modelLabel, coverage);
+            await writeExtras(findings, options, scopeLabel, modelLabel, coverage);
 
             if (tripsSeverityGate(findings, failOn)) {
                 say(chalk.red(`\n  Failing: found confirmed issues at or above "${failOn}".\n`));
@@ -140,12 +143,12 @@ export const reviewCommand = new Command('review')
         }
     });
 
-async function writeExtras(findings: Finding[], options: { sarifOutput?: string; markdownOutput?: string }, scopeLabel: string, model: string): Promise<void> {
+async function writeExtras(findings: Finding[], options: { sarifOutput?: string; markdownOutput?: string }, scopeLabel: string, model: string, coverage: ReviewCoverage): Promise<void> {
     if (options.sarifOutput) {
-        await writeFile(options.sarifOutput, JSON.stringify(toSarif(findings, packageVersion()), null, 2) + '\n', 'utf-8');
+        await writeFile(options.sarifOutput, JSON.stringify(toSarif(findings, packageVersion(), coverage), null, 2) + '\n', 'utf-8');
     }
     if (options.markdownOutput) {
-        await writeFile(options.markdownOutput, toMarkdown(findings, scopeLabel, model), 'utf-8');
+        await writeFile(options.markdownOutput, toMarkdown(findings, scopeLabel, model, coverage), 'utf-8');
     }
 }
 
@@ -153,34 +156,39 @@ function packageVersion(): string {
     return createRequire(import.meta.url)('../../package.json').version;
 }
 
-async function emit(findings: Finding[], format: Format, output: string | undefined, scopeLabel: string, model: string): Promise<void> {
+async function emit(findings: Finding[], format: Format, output: string | undefined, scopeLabel: string, model: string, coverage: ReviewCoverage): Promise<void> {
     let body: string;
     switch (format) {
         case 'sarif': {
-            body = JSON.stringify(toSarif(findings, packageVersion()), null, 2) + '\n';
+            body = JSON.stringify(toSarif(findings, packageVersion(), coverage), null, 2) + '\n';
             break;
         }
         case 'json':
-            body = JSON.stringify({ scope: scopeLabel, model, findings }, null, 2) + '\n';
+            body = JSON.stringify({ scope: scopeLabel, model, coverage, findings }, null, 2) + '\n';
             break;
         case 'markdown':
-            body = toMarkdown(findings, scopeLabel, model);
+            body = toMarkdown(findings, scopeLabel, model, coverage);
             break;
         default:
-            body = renderText(findings);
+            body = coverageMessage(coverage) + '\n' + renderText(findings, coverage);
     }
     if (format === 'text' && !output) return;
     if (output) {
         await writeFile(output, body, 'utf-8');
         console.log(chalk.green(`  Wrote ${format} report to ${output}`));
-        if (format !== 'text') console.log(renderText(findings));
+        if (format !== 'text') console.log(renderText(findings, coverage));
     } else {
         process.stdout.write(body);
     }
 }
 
-function renderText(findings: Finding[]): string {
-    if (findings.length === 0) return chalk.green('  No issues found.\n');
+function renderText(findings: Finding[], coverage: ReviewCoverage): string {
+    if (findings.length === 0) {
+        if (coverage.selected < coverage.changed) {
+            return coverage.selected ? '  No findings in selected files.\n' : '  No changed files were selected for review.\n';
+        }
+        return chalk.green('  No issues found.\n');
+    }
     const color = (sev: string) => (sev === 'critical' || sev === 'high' ? chalk.red : sev === 'medium' ? chalk.yellow : chalk.blue);
     const out: string[] = [''];
     for (const f of findings) {

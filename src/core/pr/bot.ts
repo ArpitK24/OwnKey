@@ -7,7 +7,7 @@ import type { Severity } from '../../types/index.js';
 import { meetsSeverity } from '../../utils/severity.js';
 import { collectChanges, resolveScope, type ReviewScope } from '../review/git.js';
 import { anchorLine, sortFindings, type Finding } from '../review/report.js';
-import { analyzeChanges, prepareReview } from '../review/run.js';
+import { analyzeChanges, prepareReview, reviewCoverage, type ReviewCoverage } from '../review/run.js';
 import { RepoTools, runAgentChat, type AgentStep } from '../review/agent.js';
 import { readState, renderSummaryComment, SUMMARY_MARKER, HELP_TEXT, writeState, type BotState } from './comment.js';
 import { GitHubClient, GitHubError, type IssueComment, type NewReviewComment, type PullInfo, type ReviewComment } from './github.js';
@@ -85,6 +85,7 @@ export interface PullReviewOptions {
 
 export interface PullReviewResult {
     skipped?: string;
+    coverage?: ReviewCoverage;
     findings: Finding[];
     inline: NewReviewComment[];
     outside: Finding[];
@@ -166,7 +167,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
     const fullTarget = incremental ? await prepareReview(root, fullScope, maxFiles, config.reviews.pathFilters) : target;
     const prChanges = fullTarget.changes;
     const inlineChanges = incremental ? collectChanges(root, fullScope, target.selected) : prChanges;
-    const skippedFiles = target.changedFileCount - target.selected.length;
+    const coverage = reviewCoverage(target);
 
     const wantSummary = config.reviews.summary && prChanges.files.length > 0;
     log(`Reviewing ${target.selected.length} file${target.selected.length === 1 ? '' : 's'} in ${range}${wantSummary ? ', and summarizing the pull request' : ''}`);
@@ -252,8 +253,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
             incremental,
             model: o.modelLabel,
             state: newState,
-            reviewedFiles: target.selected.length,
-            skippedFiles,
+            coverage,
             paused: state.paused,
             note: o.summaryOnly ? 'Summary refreshed. Findings from earlier reviews are in their threads.' : undefined,
         });
@@ -283,7 +283,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
         }
     }
 
-    return { findings, inline, outside, repeated, summary: summary ?? undefined, summaryComment: body, reviewBody, range, incremental, headSha, notPosted };
+    return { coverage, findings, inline, outside, repeated, summary: summary ?? undefined, summaryComment: body, reviewBody, range, incremental, headSha, notPosted };
 }
 
 function rangeCommentable(lines: Map<string, Array<[number, number]>>, file: string, start: number, end: number): boolean {
@@ -419,7 +419,11 @@ export async function handleConversation(o: ConversationOptions): Promise<Conver
                     ? 'Updated the summary and walkthrough.'
                     : result.inline.length || result.outside.length
                       ? `Reviewed ${result.range}: ${result.inline.length + result.outside.length} new finding(s). See the review comments and the summary.`
-                      : `Reviewed ${result.range}. No new issues.`;
+                      : result.findings.some((finding) => finding.verification === 'unverified')
+                        ? `Reviewed ${result.range}. See the summary for unverified findings.`
+                        : result.coverage && result.coverage.selected < result.coverage.changed
+                          ? `See the summary for review coverage in ${result.range}.`
+                          : `Reviewed ${result.range}. No new issues.`;
             await reply(text);
             return { command, reply: text };
         }

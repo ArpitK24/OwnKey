@@ -33,6 +33,22 @@ export async function prepareReview(root: string, scope: ReviewScope, maxFiles =
     return { changes, changedFileCount: files.length, reviewable, selected, metadata };
 }
 
+export interface ReviewCoverage {
+    changed: number;
+    selected: number;
+    excluded: number;
+    overLimit: number;
+}
+
+export function reviewCoverage(target: ReviewTarget): ReviewCoverage {
+    return {
+        changed: target.changedFileCount,
+        selected: target.selected.length,
+        excluded: target.changedFileCount - target.reviewable.length,
+        overLimit: target.reviewable.length - target.selected.length,
+    };
+}
+
 export interface AnalyzeOptions {
     /** Single request with no tools, as in 1.3 and earlier (default false: agentic review) */
     quick?: boolean;
