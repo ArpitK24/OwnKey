@@ -259,6 +259,35 @@ describe('ownkey pr', () => {
         expect(raw.stdout).toContain('HALLUCINATED');
     });
 
+    it('posts unverified findings in the summary and can retry the same head', async () => {
+        writeFileSync(join(repo, 'src', 'retry.js'), 'export const pageSize = 0;\n');
+        git(repo, 'add', 'src/retry.js');
+        git(repo, 'commit', '-qm', 'add page size');
+        gh.state.pull.head.sha = git(repo, 'rev-parse', 'HEAD');
+        const previousReviews = gh.state.reviews.length;
+        model.state.findings = [{ type: 'bug', severity: 'high', content: 'Zero page size', filePath: 'src/retry.js', line: 1, rationale: '', diff: '' }];
+        model.state.verificationLimit = 0;
+        try {
+            const args = ['pr', 'review', '--pr', '7', '--repo', 'o/r', '--fail-on', 'high'];
+            const incomplete = await ownkey(args, { home, cwd: repo, env });
+            expect(incomplete.code, incomplete.out).toBe(0);
+            const summary = gh.state.issueComments[0].body;
+            expect(summary).toContain('No new confirmed findings');
+            expect(summary).toContain('Unverified findings');
+            expect(summary).toContain('Zero page size');
+            expect(gh.state.reviews).toHaveLength(previousReviews);
+
+            model.state.verificationLimit = 1;
+            const confirmed = await ownkey(args, { home, cwd: repo, env });
+            expect(confirmed.code, confirmed.out).toBe(1);
+            expect(gh.state.reviews).toHaveLength(previousReviews + 1);
+            expect(gh.state.reviews.at(-1).comments[0].body).toContain('Zero page size');
+            expect(confirmed.stderr).toContain('confirmed issues');
+        } finally {
+            model.state.verificationLimit = Infinity;
+        }
+    });
+
     it('explains a missing token and a missing pull request', async () => {
         const noToken = await ownkey(['pr', 'review', '--pr', '7', '--repo', 'o/r'], { home, cwd: repo, env: { ...env, GITHUB_TOKEN: '', GH_TOKEN: '' } });
         expect(noToken.code).toBe(2);

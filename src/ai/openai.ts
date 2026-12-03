@@ -1,3 +1,4 @@
+import type { AnalyzeOptions } from '../types/index.js';
 import { AIProvider, type ChatMessage } from './provider.js';
 import { logger } from '../utils/logger.js';
 import { DEFAULT_MODELS, isOpenAIReasoningModel } from '../config/models.js';
@@ -53,13 +54,14 @@ export class OpenAIProvider extends AIProvider {
         return body;
     }
 
-    async chat(system: string, messages: ChatMessage[]): Promise<string> {
+    async chat(system: string, messages: ChatMessage[], options?: AnalyzeOptions): Promise<string> {
 
         try {
             logger.verbose(`Calling OpenAI (${this.model})...`);
 
             const response = await fetch(`${this.baseUrl}/chat/completions`, {
                 method: 'POST',
+                signal: options?.signal,
                 headers: {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${this.apiKey}`,
@@ -73,6 +75,7 @@ export class OpenAIProvider extends AIProvider {
                 if (/max_tokens|temperature|max_completion_tokens|unsupported/i.test(text)) {
                     res = await fetch(`${this.baseUrl}/chat/completions`, {
                         method: 'POST',
+                        signal: options?.signal,
                         headers: {
                             'Content-Type': 'application/json',
                             'Authorization': `Bearer ${this.apiKey}`,

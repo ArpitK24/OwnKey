@@ -76,12 +76,39 @@ describe('ownkey review', () => {
         git(repo, 'add', 'src/total.js');
         const r = await ownkey(['review', '--staged', '--format', 'sarif', '--fail-on', 'high'], { home, cwd: repo });
         expect(r.code).toBe(1);
+        expect(r.stderr).toContain('confirmed issues');
         const sarif = JSON.parse(r.stdout);
         expect(sarif.version).toBe('2.1.0');
         const result = sarif.runs[0].results[0];
         expect(result.ruleId).toBe('ownkey/bug');
         expect(result.level).toBe('error');
         expect(result.locations[0].physicalLocation).toEqual({ artifactLocation: { uri: 'src/total.js' }, region: { startLine: 3 } });
+    });
+
+    it('reports a high finding as unverified when the verifier times out upstream', async () => {
+        mock.state.script = [reply, 504];
+        const r = await ownkey(['review', '--staged', '--format', 'json', '--fail-on', 'high'], { home, cwd: repo });
+        expect(r.code).toBe(0);
+        expect(r.stderr).toContain('Unverified findings: 1');
+        expect(JSON.parse(r.stdout).findings).toMatchObject([{ severity: 'high', verification: 'unverified' }]);
+    });
+
+    it('reports findings from a partial response and gates on the confirmed severity only', async () => {
+        const candidates = [
+            ...JSON.parse(reply).slice(0, 1),
+            { type: 'bug', severity: 'medium', content: 'Second finding', filePath: 'src/total.js', line: 4, rationale: '', diff: '' },
+        ];
+        const verdicts = JSON.stringify({ verdicts: [{ index: 1, verdict: 'confirmed' }] });
+        mock.state.script = [JSON.stringify(candidates), verdicts];
+        const high = await ownkey(['review', '--staged', '--format', 'json', '--fail-on', 'high'], { home, cwd: repo });
+        expect(high.code).toBe(0);
+        expect(JSON.parse(high.stdout).findings).toMatchObject([
+            { severity: 'high', verification: 'unverified' },
+            { severity: 'medium', verification: 'confirmed' },
+        ]);
+        mock.state.script = [JSON.stringify(candidates), verdicts];
+        const medium = await ownkey(['review', '--staged', '--format', 'json', '--fail-on', 'medium'], { home, cwd: repo });
+        expect(medium.code).toBe(1);
     });
 
     it('reviews a branch against its base as markdown', async () => {

@@ -15,7 +15,7 @@ import { persistSuggestions } from '../core/persist.js';
 import { describeScope, gitRoot, resolveScope } from '../core/review/git.js';
 import { analyzeChanges, prepareReview } from '../core/review/run.js';
 import { loadRepoConfig } from '../config/repo-config.js';
-import { Finding, anchorLine, sortFindings, toMarkdown, toSarif } from '../core/review/report.js';
+import { Finding, anchorLine, sortFindings, toMarkdown, toSarif, tripsSeverityGate } from '../core/review/report.js';
 
 const FORMATS = ['text', 'markdown', 'json', 'sarif'] as const;
 type Format = (typeof FORMATS)[number];
@@ -31,7 +31,7 @@ export const reviewCommand = new Command('review')
     .option('--output <file>', 'Write the report to a file instead of stdout')
     .option('--sarif-output <file>', 'Also write a SARIF report to this file (GitHub code scanning)')
     .option('--markdown-output <file>', 'Also write a Markdown report to this file (PR comment, job summary)')
-    .option('--fail-on <level>', 'Exit with code 1 if any finding is at or above this severity (for CI)')
+    .option('--fail-on <level>', 'Exit with code 1 if a confirmed finding is at or above this severity (for CI)')
     .option('--max-files <number>', 'Maximum changed files to review (default 25, or reviews.max_files in .ownkey.yml)')
     .option('--quick', 'Single-pass review without repository tools (faster, cheaper, less context)')
     .option('--no-double-check', 'Skip the second pass that checks each finding against the code')
@@ -92,7 +92,9 @@ export const reviewCommand = new Command('review')
             } finally {
                 status.stop();
             }
-            const kept = analyzed.filter((s) => !typeFilter || s.type === typeFilter).filter((s) => meetsSeverity(s.severity, minSeverity));
+            const kept = analyzed.filter((s) =>
+                s.verification !== 'rejected' && (!typeFilter || s.type === typeFilter) && meetsSeverity(s.severity, minSeverity)
+            );
 
             const stored = await persistSuggestions(root, basename(root), kept, `review ${scopeLabel}`);
             const findings = sortFindings(
@@ -120,13 +122,15 @@ export const reviewCommand = new Command('review')
                 console.log('\n' + pose.join('\n') + '\n');
             }
 
+            const unverifiedCount = findings.filter((f) => f.verification === 'unverified').length;
+            if (unverifiedCount) say(chalk.yellow(`  Unverified findings: ${unverifiedCount}. Only confirmed findings can trigger the severity gate.`));
             reportKeeperMood(findings.length ? 'found' : 'clean');
             const modelLabel = `${config.activeProvider}/${model}`;
             await emit(findings, format, options.output, scopeLabel, modelLabel);
             await writeExtras(findings, options, scopeLabel, modelLabel);
 
-            if (failOn && findings.some((f) => meetsSeverity(f.severity, failOn))) {
-                say(chalk.red(`\n  Failing: found issues at or above "${failOn}".\n`));
+            if (tripsSeverityGate(findings, failOn)) {
+                say(chalk.red(`\n  Failing: found confirmed issues at or above "${failOn}".\n`));
                 process.exitCode = 1;
             }
         } catch (error) {
@@ -180,7 +184,7 @@ function renderText(findings: Finding[]): string {
     const color = (sev: string) => (sev === 'critical' || sev === 'high' ? chalk.red : sev === 'medium' ? chalk.yellow : chalk.blue);
     const out: string[] = [''];
     for (const f of findings) {
-        out.push(`${color(f.severity)(f.severity.toUpperCase().padEnd(8))} ${chalk.bold(f.type.padEnd(13))} ${chalk.cyan(`${f.filePath}:${f.line}`)}`);
+        out.push(`${color(f.severity)(f.severity.toUpperCase().padEnd(8))} ${chalk.bold(f.type.padEnd(13))} ${chalk.cyan(`${f.filePath}:${f.line}`)}${f.verification === 'unverified' ? chalk.yellow(' · unverified') : ''}`);
         out.push(`         ${f.content}`);
         if (f.id && f.diff?.trim()) out.push(chalk.gray(`         ownkey apply ${f.id}`));
         out.push('');

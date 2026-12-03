@@ -183,13 +183,14 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
     const minSeverity = o.minSeverity ?? config.reviews.severity ?? 'low';
     const findings = sortFindings(
         suggestions
-            .filter((s) => meetsSeverity(s.severity, minSeverity))
+            .filter((s) => s.verification !== 'rejected' && meetsSeverity(s.severity, minSeverity))
             .map((s) => ({ ...s, line: anchorLine(s, target.changes.changedLines.get(s.filePath)) }))
     );
 
     // Inline where GitHub allows it, never twice for the same problem
     const inline: NewReviewComment[] = [];
     const outside: Finding[] = [];
+    const unverified = findings.filter((f) => f.verification === 'unverified');
     const posted: Finding[] = [];
     let repeated = 0;
     const lineCache = new Map<string, string[]>();
@@ -204,6 +205,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
         return lineCache.get(file)!;
     };
     for (const f of findings) {
+        if (f.verification !== 'confirmed') continue;
         if (alreadyPosted(f, botComments)) {
             repeated++;
             continue;
@@ -230,7 +232,9 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
         posted.push(anchored);
     }
 
-    const newState: BotState = { reviewed: o.summaryOnly ? state.reviewed : headSha, ...(state.paused ? { paused: true } : {}) };
+    const verificationIncomplete = (o.doubleCheck ?? !o.quick) && suggestions.some((s) => s.verification === 'unverified');
+    // Keep the prior checkpoint so failed verification can be retried on the same head.
+    const newState: BotState = { reviewed: o.summaryOnly || verificationIncomplete ? state.reviewed : headSha, ...(state.paused ? { paused: true } : {}) };
     const reviewBody = inline.length ? `OwnKey found ${inline.length} issue${inline.length === 1 ? '' : 's'} in ${range}. The summary comment has the overview.` : undefined;
 
     const render = (postedNow: Finding[], outsideNow: Finding[]) =>
@@ -239,6 +243,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
             walkthrough: config.reviews.walkthrough,
             posted: postedNow,
             outside: outsideNow,
+            unverified,
             repeated,
             range,
             incremental,

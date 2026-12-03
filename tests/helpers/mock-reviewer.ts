@@ -14,6 +14,7 @@ export async function startMockReviewer() {
         answer: 'An answer.',
         prompts: [] as string[],
         failSummary: false,
+        verificationLimit: Infinity,
     };
     const server = http.createServer((req, res) => {
         let raw = '';
@@ -34,7 +35,7 @@ export async function startMockReviewer() {
                     verdict: m[2].includes('HALLUCINATED') ? 'rejected' : 'confirmed',
                     reason: 'checked',
                 }));
-                text = JSON.stringify({ verdicts });
+                text = JSON.stringify({ verdicts: verdicts.slice(0, state.verificationLimit) });
             } else if (all.includes('overview of a pull request')) {
                 if (state.failSummary) {
                     res.statusCode = 500;

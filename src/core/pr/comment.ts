@@ -53,6 +53,7 @@ export interface SummaryCommentInput {
     posted: Finding[];
     /** Findings this run that could not go inline (outside the diff) */
     outside: Finding[];
+    unverified: Finding[];
     /** Findings skipped because an earlier comment already covers them */
     repeated: number;
     /** e.g. "abc1234..def5678" or "the whole pull request" */
@@ -94,7 +95,8 @@ export function renderSummaryComment(input: SummaryCommentInput): string {
     const scope = input.incremental ? `the changes in ${input.range}` : input.range;
     if (input.note) out.push(input.note, '');
     else if (!input.posted.length && !input.outside.length) {
-        out.push(`No new issues in ${scope}.${input.repeated ? ` ${plural(input.repeated, 'earlier finding')} still ${input.repeated === 1 ? 'stands' : 'stand'} in ${input.repeated === 1 ? 'its thread' : 'their threads'}.` : ''}`, '');
+        const result = input.unverified.length ? 'No new confirmed findings' : 'No new issues';
+        out.push(`${result} in ${scope}.${input.repeated ? ` ${plural(input.repeated, 'earlier finding')} still ${input.repeated === 1 ? 'stands' : 'stand'} in ${input.repeated === 1 ? 'its thread' : 'their threads'}.` : ''}`, '');
     } else {
         const all = [...input.posted, ...input.outside];
         out.push(
@@ -108,6 +110,11 @@ export function renderSummaryComment(input: SummaryCommentInput): string {
             for (const f of input.outside) out.push(`| ${f.severity} | \`${f.filePath}:${f.line}\` | ${cell(f.content)} |`);
             out.push('', '</details>', '');
         }
+    }
+    if (input.unverified.length) {
+        out.push('#### Unverified findings', '', 'Only confirmed findings can trigger the severity gate.', '', '| Severity | Location | Finding |', '|---|---|---|');
+        for (const f of input.unverified) out.push(`| ${f.severity} | \`${f.filePath}:${f.line}\` | ${cell(f.content)} |`);
+        out.push('');
     }
     if (input.skippedFiles) out.push(`> ${plural(input.skippedFiles, 'changed file')} ${input.skippedFiles === 1 ? 'was' : 'were'} not reviewed (path filters, ignore rules, or the file limit).`, '');
 
