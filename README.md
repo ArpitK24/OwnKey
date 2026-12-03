@@ -94,7 +94,7 @@ This prints the summary comment and every inline comment exactly as they would b
 | `model` | provider default | Any model your key can access. |
 | `endpoint` | | Ollama URL (`https://ollama.com` for Ollama Cloud) or an OpenAI-compatible base URL. |
 | `severity` | `.ownkey.yml`, else `low` | Minimum severity to report. |
-| `fail-on` | | Fail the job when a new finding is at or above this severity. |
+| `fail-on` | | Fail the job when a confirmed finding is at or above this severity. |
 | `max-files` | `.ownkey.yml`, else `25` | Maximum changed files to review per run. |
 | `max-steps` | `6` | Tool rounds the reviewer may use to investigate. |
 | `comment` | `true` | Post on the pull request. With `false`, results go only to the job summary and SARIF. |
@@ -177,7 +177,7 @@ Each step is printed as it happens:
 
 That's how it catches bugs that only show up across files, such as a lookup that can return `undefined`, a value in cents compared against dollars, or an async loader used without `await`. It also stays quiet about code that is already guarded elsewhere. Files ignored by `.gitignore` or `.ownkeyignore` are never readable. Use `--max-steps <n>` to cap the investigation (default 6 rounds), or `--quick` for the old single-pass review.
 
-Before anything is reported, a second, skeptical pass checks each finding against the real code around its line and drops the ones the code does not support, such as a syntax error that is not there. Turn it off with `--no-double-check`. Large changes are fitted to the model's context: the diff always goes in, and files that do not fit are left for the agent to read with its tools.
+Before anything is reported, a second, skeptical pass checks each finding against the real code around its line and drops the ones the code does not support, such as a syntax error that is not there. If verification fails, returns a partial response, or is skipped with `--no-double-check` or `--quick`, findings without a verdict are marked unverified. They appear in reports and in the PR summary, while confirmed findings can appear inline and trigger `--fail-on`. Large changes are fitted to the model's context: the diff always goes in, and files that do not fit are left for the agent to read with its tools.
 
 ## Measuring review quality
 
@@ -361,7 +361,7 @@ Outside an interactive terminal (pipes, scripts, CI), or with `OWNKEY_NO_UI=1` s
 | `--output <file>` | Write the report to a file instead of stdout. |
 | `--sarif-output <file>` | Also write a SARIF report. |
 | `--markdown-output <file>` | Also write a Markdown report. |
-| `--fail-on <level>` | Exit with code 1 when any finding is at or above this severity. |
+| `--fail-on <level>` | Exit with code 1 when a confirmed finding is at or above this severity. |
 | `--max-files <n>` | Maximum changed files to review. Default `25`. |
 
 Exit codes: `0` success, `1` the `--fail-on` gate tripped, `2` the review could not run.

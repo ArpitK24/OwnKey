@@ -78,7 +78,7 @@ export function renderFindings(findings: Finding[], options: TextOptions = {}): 
         for (const f of inFile) {
             out.push('');
             const badge = BADGE[f.severity](f.severity.toUpperCase());
-            out.push(`  ${badge} ${chalk.gray('·')} ${f.type} ${chalk.gray('·')} ${chalk.cyan(`L${f.line}`)}`);
+            out.push(`  ${badge} ${chalk.gray('·')} ${f.type} ${chalk.gray('·')} ${chalk.cyan(`L${f.line}`)}${f.verification === 'unverified' ? chalk.yellow(' · unverified') : ''}`);
             out.push(...wrap(f.content, cols - 6, '    ').map((l) => chalk.bold(l)));
             if (lines) {
                 const frame = codeFrame(lines, f.line, options.context ?? 1, cols - 14);

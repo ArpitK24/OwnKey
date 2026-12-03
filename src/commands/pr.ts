@@ -6,9 +6,9 @@ import chalk from 'chalk';
 import { logger } from '../utils/logger.js';
 import { AIProviderFactory } from '../ai/factory.js';
 import { configManager } from '../config/manager.js';
-import { parseSeverity, meetsSeverity } from '../utils/severity.js';
+import { parseSeverity } from '../utils/severity.js';
 import { gitRoot } from '../core/review/git.js';
-import { toSarif } from '../core/review/report.js';
+import { toSarif, tripsSeverityGate } from '../core/review/report.js';
 import { GitHubClient } from '../core/pr/github.js';
 import { handleConversation, reviewPull } from '../core/pr/bot.js';
 
@@ -51,7 +51,7 @@ const reviewSub = new Command('review')
     .option('--force', 'Review even when automatic reviews would skip (draft, paused, title keyword)')
     .option('--summary-only', 'Only refresh the summary and walkthrough')
     .option('--severity <level>', 'Minimum severity to report (default: reviews.severity in .ownkey.yml, else low)')
-    .option('--fail-on <level>', 'Exit with code 1 if a new finding is at or above this severity')
+    .option('--fail-on <level>', 'Exit with code 1 if a confirmed finding is at or above this severity')
     .option('--max-files <number>', 'Maximum changed files to review')
     .option('--max-steps <number>', 'Tool rounds the reviewer may use', '6')
     .option('--quick', 'Single-pass review without repository tools')
@@ -119,9 +119,8 @@ const reviewSub = new Command('review')
                 }
             }
             const failOn = parseSeverity(options.failOn);
-            const fresh = [...result.findings];
-            if (failOn && fresh.some((f) => meetsSeverity(f.severity, failOn))) {
-                say(chalk.red(`Failing: found issues at or above "${failOn}".`));
+            if (tripsSeverityGate(result.findings, failOn)) {
+                say(chalk.red(`Failing: found confirmed issues at or above "${failOn}".`));
                 process.exitCode = 1;
             }
         } catch (error) {

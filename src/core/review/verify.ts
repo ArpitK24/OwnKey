@@ -10,14 +10,18 @@ you cannot see. Confirm it only when the code shown supports it. When unsure, re
 Reply with exactly one JSON object:
 {"verdicts": [{"index": 0, "verdict": "confirmed" | "rejected", "reason": "one short sentence"}]}`;
 
+export type VerificationStatus = 'confirmed' | 'rejected' | 'unverified';
+export type ReviewedSuggestion = Suggestion & { verification: VerificationStatus };
+
 export interface Verdict {
     index: number;
-    confirmed: boolean;
+    status: 'confirmed' | 'rejected';
     reason: string;
 }
 
 const CONTEXT_LINES = 12;
 const MAX_FINDINGS_PER_CALL = 20;
+const VERIFICATION_TIMEOUT_MS = 60_000;
 
 /** Numbered lines around a finding, the evidence the checker sees. */
 export function evidence(lines: string[] | undefined, line: number | undefined, context = CONTEXT_LINES): string {
@@ -34,59 +38,73 @@ export function parseVerdicts(reply: string, count: number): Verdict[] | undefin
     const parsed = AIProvider.extractJson(reply);
     const list: any[] | undefined = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.verdicts) ? parsed.verdicts : undefined;
     if (!list) return undefined;
-    const out: Verdict[] = [];
+    const verdicts = new Map<number, Verdict>();
+    const disputed = new Set<number>();
     for (const v of list) {
-        const index = Number(v?.index);
-        if (!Number.isInteger(index) || index < 0 || index >= count) continue;
-        out.push({ index, confirmed: String(v?.verdict ?? '').toLowerCase().startsWith('confirm'), reason: String(v?.reason ?? '').trim() });
+        const index = v?.index;
+        if (!Number.isInteger(index) || index < 0 || index >= count || disputed.has(index)) continue;
+        const status = typeof v.verdict === 'string' ? v.verdict.trim().toLowerCase() : undefined;
+        if (status !== 'confirmed' && status !== 'rejected') continue;
+        const previous = verdicts.get(index);
+        if (previous && previous.status !== status) {
+            verdicts.delete(index);
+            disputed.add(index);
+            continue;
+        }
+        verdicts.set(index, { index, status, reason: typeof v.reason === 'string' ? v.reason.trim() : '' });
     }
-    return out;
+    return [...verdicts.values()];
 }
 
 /**
- * A second, skeptical pass over the findings: each claim is checked against the real code
- * around its line, and the ones the code does not support are dropped. A finding the
- * checker gives no verdict on is kept; if the check itself fails, every finding is kept.
+ * Check findings against nearby code. Missing evidence, missing verdicts, and
+ * failed requests leave findings unverified.
  */
 export async function verifyFindings(
     provider: AIProvider,
     findings: Suggestion[],
     readLines: (file: string) => string[] | undefined,
-    onRejected?: (finding: Suggestion, reason: string) => void
-): Promise<Suggestion[]> {
-    if (findings.length === 0) return findings;
-    const keep = new Array<boolean>(findings.length).fill(true);
+    onRejected?: (finding: Suggestion, reason: string) => void,
+    timeoutMs = VERIFICATION_TIMEOUT_MS
+): Promise<ReviewedSuggestion[]> {
+    const reviewed = findings.map((finding): ReviewedSuggestion => ({ ...finding, verification: 'unverified' }));
     for (let start = 0; start < findings.length; start += MAX_FINDINGS_PER_CALL) {
-        const batch = findings.slice(start, start + MAX_FINDINGS_PER_CALL);
+        const batch = reviewed.slice(start, start + MAX_FINDINGS_PER_CALL);
+        const evidenceByIndex = batch.map((finding) => readLines(finding.filePath));
         const body = batch
-            .map((f, i) =>
-                [
+            .flatMap((f, i) => {
+                if (!evidenceByIndex[i]?.length) return [];
+                return [
                     `## Finding ${i}`,
                     `File: ${f.filePath}, line ${f.line ?? '?'} (${f.severity} ${f.type})`,
                     `Claim: ${f.content}`,
                     f.rationale ? `Reasoning: ${f.rationale}` : '',
                     'Current code:',
                     '```',
-                    evidence(readLines(f.filePath), f.line),
+                    evidence(evidenceByIndex[i], f.line),
                     '```',
                 ]
                     .filter(Boolean)
-                    .join('\n')
-            )
+                    .join('\n');
+            })
             .join('\n\n');
+        if (!body) continue;
         let verdicts: Verdict[] | undefined;
         try {
-            const reply = await provider.chat(VERIFY_SYSTEM_PROMPT, [{ role: 'user', content: `${body}\n\nReply with the JSON object only.` }]);
+            const reply = await provider.chat(
+                VERIFY_SYSTEM_PROMPT,
+                [{ role: 'user', content: `${body}\n\nReply with the JSON object only.` }],
+                { signal: AbortSignal.timeout(timeoutMs) }
+            );
             verdicts = parseVerdicts(reply, batch.length);
         } catch {
             verdicts = undefined;
         }
         for (const v of verdicts ?? []) {
-            if (!v.confirmed) {
-                keep[start + v.index] = false;
-                onRejected?.(findings[start + v.index], v.reason);
-            }
+            if (!evidenceByIndex[v.index]?.length) continue;
+            batch[v.index].verification = v.status;
+            if (v.status === 'rejected') onRejected?.(batch[v.index], v.reason);
         }
     }
-    return findings.filter((_, i) => keep[i]);
+    return reviewed;
 }

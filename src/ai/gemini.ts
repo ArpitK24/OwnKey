@@ -76,6 +76,7 @@ export class GeminiProvider extends AIProvider {
                 `${this.baseUrl}/models/${this.model}:generateContent`,
                 {
                     method: 'POST',
+                    signal: options?.signal,
                     headers: {
                         'Content-Type': 'application/json',
                         'x-goog-api-key': this.apiKey || '',

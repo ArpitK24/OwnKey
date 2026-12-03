@@ -2,7 +2,7 @@ import { basename } from 'path';
 import { FileScanner } from '../scanner.js';
 import { collectChanges, readForReview, type ChangeSet, type ReviewScope } from './git.js';
 import type { AIProvider } from '../../ai/provider.js';
-import { verifyFindings } from './verify.js';
+import { verifyFindings, type ReviewedSuggestion } from './verify.js';
 import { RepoTools, runAgentReview, type AgentStep } from './agent.js';
 import type { CodeContext, FileContent, FileMetadata, Suggestion } from '../../types/index.js';
 import { passesPathFilters, reviewGuidance, type RepoConfig } from '../../config/repo-config.js';
@@ -46,7 +46,7 @@ export interface AnalyzeOptions {
  * then investigates the rest of the repository with read-only tools before answering.
  * Returns suggestions on the selected files only, with normalized paths.
  */
-export async function analyzeChanges(root: string, scope: ReviewScope, target: ReviewTarget, provider: AIProvider, options: AnalyzeOptions = {}): Promise<Suggestion[]> {
+export async function analyzeChanges(root: string, scope: ReviewScope, target: ReviewTarget, provider: AIProvider, options: AnalyzeOptions = {}): Promise<ReviewedSuggestion[]> {
     const budget = fitContext(
         target.selected.map((f) => ({ ...target.metadata.get(f)!, content: readForReview(root, scope, f) })),
         target.changes.patch
@@ -71,7 +71,7 @@ export async function analyzeChanges(root: string, scope: ReviewScope, target: R
 
     const inScope = new Set(target.selected);
     const found = raw.map((s) => ({ ...s, filePath: s.filePath.replace(/\\/g, '/').replace(/^\.\//, '') })).filter((s) => inScope.has(s.filePath));
-    if (!(options.doubleCheck ?? !options.quick)) return found;
+    if (!(options.doubleCheck ?? !options.quick)) return found.map((finding) => ({ ...finding, verification: 'unverified' }));
     const readLines = (file: string) => {
         try {
             return readForReview(root, scope, file).split('\n');

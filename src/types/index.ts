@@ -109,6 +109,7 @@ export interface Suggestion {
 }
 
 export interface AnalyzeOptions {
+    signal?: AbortSignal;
     streaming?: boolean;
     maxTokens?: number;
     temperature?: number;

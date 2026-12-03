@@ -1,3 +1,4 @@
+import type { AnalyzeOptions } from '../types/index.js';
 import { AIProvider, type ChatMessage } from './provider.js';
 import { logger } from '../utils/logger.js';
 import { DEFAULT_MODELS } from '../config/models.js';
@@ -53,13 +54,14 @@ export class AnthropicProvider extends AIProvider {
         }
     }
 
-    async chat(system: string, messages: ChatMessage[]): Promise<string> {
+    async chat(system: string, messages: ChatMessage[], options?: AnalyzeOptions): Promise<string> {
 
         try {
             logger.verbose(`Calling Anthropic (${this.model})...`);
 
             const response = await fetch(`${this.baseUrl}/messages`, {
                 method: 'POST',
+                signal: options?.signal,
                 headers: {
                     'Content-Type': 'application/json',
                     'x-api-key': this.apiKey || '',

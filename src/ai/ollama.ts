@@ -1,3 +1,4 @@
+import type { AnalyzeOptions } from '../types/index.js';
 import { AIProvider, type ChatMessage } from './provider.js';
 import { logger } from '../utils/logger.js';
 import { DEFAULT_MODELS } from '../config/models.js';
@@ -44,16 +45,16 @@ export class OllamaProvider extends AIProvider {
         }
     }
 
-    async chat(system: string, messages: ChatMessage[]): Promise<string> {
+    async chat(system: string, messages: ChatMessage[], options?: AnalyzeOptions): Promise<string> {
         // Hosted and reasoning models now and then return an empty reply; ask again before giving up
         for (let attempt = 0; ; attempt++) {
-            const text = await this.chatOnce(system, messages);
+            const text = await this.chatOnce(system, messages, options?.signal);
             if (text.trim() || attempt >= OLLAMA_EMPTY_RETRIES) return text;
             logger.debug(`Ollama returned an empty reply; retrying (${attempt + 1}/${OLLAMA_EMPTY_RETRIES})`);
         }
     }
 
-    private async chatOnce(system: string, messages: ChatMessage[]): Promise<string> {
+    private async chatOnce(system: string, messages: ChatMessage[], signal?: AbortSignal): Promise<string> {
         // A single turn uses /api/generate (unchanged from earlier versions); a conversation uses /api/chat
         const single = messages.length === 1 && messages[0].role === 'user';
         const url = `${this.baseUrl}${single ? '/api/generate' : '/api/chat'}`;
@@ -65,6 +66,7 @@ export class OllamaProvider extends AIProvider {
         try {
             response = await fetch(url, {
                 method: 'POST',
+                signal,
                 headers: ollamaHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify(payload),
             });

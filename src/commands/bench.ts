@@ -123,7 +123,7 @@ export async function runCase(c: BenchCase, provider: AIProvider, options: Analy
         const scope = { kind: 'staged' } as const;
         const target = await prepareReview(repo, scope);
         const suggestions = await analyzeChanges(repo, scope, target, provider, options);
-        const findings: BenchFinding[] = suggestions.map((s) => ({
+        const findings: BenchFinding[] = suggestions.filter((s) => s.verification !== 'rejected').map((s) => ({
             filePath: s.filePath,
             line: anchorLine(s, target.changes.changedLines.get(s.filePath)),
             type: s.type,

@@ -1,8 +1,16 @@
 import type { Severity, Suggestion } from '../../types/index.js';
+import { meetsSeverity } from '../../utils/severity.js';
+import type { ReviewedSuggestion } from './verify.js';
 
-export interface Finding extends Suggestion {
+export interface Finding extends ReviewedSuggestion {
     id?: string;
     line: number;
+}
+
+export function tripsSeverityGate(findings: Finding[], threshold: Severity | undefined): boolean {
+    return threshold !== undefined && findings.some((finding) =>
+        finding.verification === 'confirmed' && meetsSeverity(finding.severity, threshold)
+    );
 }
 
 const SEVERITY_ORDER: Severity[] = ['critical', 'high', 'medium', 'low', 'info'];
@@ -67,7 +75,7 @@ export function toSarif(findings: Finding[], version: string): object {
                 },
                 results: findings.map((f) => ({
                     ruleId: `ownkey/${f.type}`,
-                    level: sarifLevel(f.severity),
+                    level: f.verification === 'confirmed' ? sarifLevel(f.severity) : 'note',
                     message: { text: f.rationale ? `${f.content}\n\n${f.rationale}` : f.content },
                     locations: [
                         {
@@ -77,7 +85,7 @@ export function toSarif(findings: Finding[], version: string): object {
                             },
                         },
                     ],
-                    properties: { severity: f.severity, ...(f.id ? { ownkeyId: f.id } : {}) },
+                    properties: { severity: f.severity, verification: f.verification, ...(f.id ? { ownkeyId: f.id } : {}) },
                 })),
             },
         ],
@@ -96,10 +104,10 @@ export function toMarkdown(findings: Finding[], scopeLabel: string, model: strin
     const counts = SEVERITY_ORDER.map((s) => [s, findings.filter((f) => f.severity === s).length] as const).filter(([, n]) => n);
     lines.push(`${findings.length} finding(s) in ${scopeLabel}: ${counts.map(([s, n]) => `${n} ${s}`).join(', ')}. Reviewed with \`${model}\`.`);
     lines.push('');
-    lines.push('| Severity | Type | Location | Finding |');
-    lines.push('|---|---|---|---|');
+    lines.push('| Severity | Verification | Type | Location | Finding |');
+    lines.push('|---|---|---|---|---|');
     for (const f of findings) {
-        lines.push(`| ${f.severity} | ${f.type} | \`${f.filePath}:${f.line}\` | ${f.content.replace(/\|/g, '\\|').replace(/\n/g, ' ')} |`);
+        lines.push(`| ${f.severity} | ${f.verification} | ${f.type} | \`${f.filePath}:${f.line}\` | ${f.content.replace(/\|/g, '\\|').replace(/\n/g, ' ')} |`);
     }
     for (const f of findings) {
         lines.push('');

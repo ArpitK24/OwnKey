@@ -30,7 +30,7 @@ describe('review helpers', () => {
     });
 
     it('maps severities to SARIF levels', () => {
-        const mk = (severity: string) => ({ type: 'bug', severity, content: 'c', rationale: '', diff: '', filePath: 'a.ts', line: 1 }) as any;
+        const mk = (severity: string) => ({ type: 'bug', severity, verification: 'confirmed', content: 'c', rationale: '', diff: '', filePath: 'a.ts', line: 1 }) as any;
         const levels = (toSarif([mk('critical'), mk('medium'), mk('info')], '0.0.0') as any).runs[0].results.map((r: any) => r.level);
         expect(levels).toEqual(['error', 'warning', 'note']);
     });
