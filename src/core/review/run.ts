@@ -1,6 +1,6 @@
 import { basename } from 'path';
 import { FileScanner } from '../scanner.js';
-import { collectChanges, readForReview, type ChangeSet, type ReviewScope } from './git.js';
+import { changedFiles, collectChanges, readForReview, type ChangeSet, type ReviewScope } from './git.js';
 import type { AIProvider } from '../../ai/provider.js';
 import { verifyFindings, type ReviewedSuggestion } from './verify.js';
 import { RepoTools, runAgentReview, type AgentStep } from './agent.js';
@@ -9,6 +9,7 @@ import { passesPathFilters, reviewGuidance, type RepoConfig } from '../../config
 
 export interface ReviewTarget {
     changes: ChangeSet;
+    changedFileCount: number;
     /** Changed files that pass ignore/size/binary rules */
     reviewable: string[];
     /** Files actually sent to the model (reviewable, capped by maxFiles) */
@@ -19,12 +20,33 @@ export interface ReviewTarget {
 
 /** Work out which changed files to review, honouring .gitignore/.ownkeyignore, size and binary rules. */
 export async function prepareReview(root: string, scope: ReviewScope, maxFiles = 25, pathFilters: string[] = []): Promise<ReviewTarget> {
-    const changes = collectChanges(root, scope);
+    const files = changedFiles(root, scope);
     const scanner = new FileScanner(root);
     const scanned = await scanner.scan();
-    const metadata = new Map(scanned.files.map((f) => [f.relativePath.replace(/\\/g, '/'), f] as const));
-    const reviewable = changes.files.filter((f) => metadata.has(f) && passesPathFilters(f, pathFilters));
-    return { changes, reviewable, selected: reviewable.slice(0, maxFiles), metadata };
+    const metadata = new Map(scanned.files
+        .map((f) => [f.relativePath.replace(/\\/g, '/'), f] as const)
+        .filter(([file]) => passesPathFilters(file, pathFilters)));
+    const reviewable = files.filter((f) => metadata.has(f));
+    const selected = reviewable.slice(0, maxFiles);
+    for (const skipped of reviewable.slice(selected.length)) metadata.delete(skipped);
+    const changes = collectChanges(root, scope, selected);
+    return { changes, changedFileCount: files.length, reviewable, selected, metadata };
+}
+
+export interface ReviewCoverage {
+    changed: number;
+    selected: number;
+    excluded: number;
+    overLimit: number;
+}
+
+export function reviewCoverage(target: ReviewTarget): ReviewCoverage {
+    return {
+        changed: target.changedFileCount,
+        selected: target.selected.length,
+        excluded: target.changedFileCount - target.reviewable.length,
+        overLimit: target.reviewable.length - target.selected.length,
+    };
 }
 
 export interface AnalyzeOptions {

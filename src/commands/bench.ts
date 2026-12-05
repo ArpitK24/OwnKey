@@ -143,7 +143,7 @@ const pct = (x: number) => `${Math.round(x * 100)}%`;
 function caseLine(r: CaseResult): string {
     const secs = chalk.gray(`${(r.durationMs / 1000).toFixed(1)}s`);
     if (r.error) return `  ${chalk.red('ERROR ')} ${r.id.padEnd(20)} ${chalk.red(r.error)} ${secs}`;
-    const noise = r.noise ? chalk.yellow(` +${r.noise} noise`) : '';
+    const noise = (r.noise ? chalk.yellow(` +${r.noise} noise`) : '') + (r.duplicates ? chalk.yellow(` +${r.duplicates} duplicate(s)`) : '');
     if (r.kind === 'control') {
         return `  ${r.noise ? chalk.yellow('FLAG  ') : chalk.green('CLEAN ')} ${r.id.padEnd(20)} ${chalk.gray('control')}${noise} ${secs}`;
     }
@@ -154,8 +154,9 @@ function summaryText(s: BenchSummary): string {
     return [
         '',
         chalk.bold(`  Recall     ${pct(s.recall)}  (${s.caught}/${s.bugCases} planted bugs caught)`),
-        chalk.bold(`  Precision  ${pct(s.precision)}  (matched findings vs. medium+ findings that matched nothing)`),
-        chalk.bold(`  Controls   ${s.controlCases - s.controlsFlagged}/${s.controlCases} clean changes passed without a false alarm`),
+        chalk.bold(`  Precision  ${pct(s.precision)}  (unique matches vs. duplicates and unmatched medium+ findings)`),
+        chalk.bold(`  Controls   ${s.controlsClean}/${s.controlCases} clean changes passed without a false alarm`),
+        s.duplicates ? chalk.yellow(`  Duplicates ${s.duplicates} repeated finding(s)`) : '',
         s.errors ? chalk.red(`  Errors     ${s.errors} case(s) could not run`) : '',
         '',
     ]
@@ -168,15 +169,15 @@ export function toMarkdown(results: CaseResult[], s: BenchSummary, model: string
     const out = [
         `## OwnKey bench: ${model}`,
         '',
-        `**Recall ${pct(s.recall)}** (${s.caught}/${s.bugCases} planted bugs caught) · **Precision ${pct(s.precision)}** · **Controls ${s.controlCases - s.controlsFlagged}/${s.controlCases} clean**`,
+        `**Recall ${pct(s.recall)}** (${s.caught}/${s.bugCases} planted bugs caught) · **Precision ${pct(s.precision)}** · **Controls ${s.controlsClean}/${s.controlCases} clean**`,
         '',
-        '| Case | Kind | Result | Noise |',
-        '| --- | --- | --- | --- |',
+        '| Case | Kind | Result | Noise | Duplicates |',
+        '| --- | --- | --- | --- | --- |',
     ];
     for (const r of results) {
         const result = r.error ? `error: ${r.error}` : r.kind === 'control' ? (r.noise ? 'false alarm' : 'clean') : r.caught ? 'caught' : 'missed';
-        out.push(`| ${r.id} | ${r.kind} | ${result} | ${r.noise} |`);
+        out.push(`| ${r.id} | ${r.kind} | ${result} | ${r.noise} | ${r.duplicates} |`);
     }
-    out.push('', '_Recall: planted bugs reported on the right line (within 3) with a matching type. Precision: matching findings over all findings at medium or above. Low and info findings never count as noise._', '');
+    out.push('', '_Recall: planted bugs reported on the right line (within 3) with a matching type. Precision: unique matches divided by unique matches, duplicate matches, and unmatched findings at medium or above._', '');
     return out.join('\n');
 }

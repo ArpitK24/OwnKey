@@ -192,9 +192,11 @@ ownkey bench --model claude-opus-5-5          # compare another model on the sam
 ownkey bench --format markdown --output bench.md
 ```
 
-It reports **recall** (planted bugs reported within 3 lines of the defect with a matching type), **precision** (matching findings over all findings at medium or above), and how many controls stayed clean. Low and info findings never count against a model. Bench runs in temporary directories and stores nothing, but it does send every case to your provider. A full run is 19 cases: one call each with `--quick`, a few each in agentic mode.
+It reports **recall** (planted bugs reported within 3 lines of the defect with a matching type), **precision** (one match per planted defect divided by unique matches, duplicate matches, and unmatched findings at medium or above), and how many controls completed without false alarms. Bench runs in temporary directories and stores nothing, but it does send every case to your provider. A full run is 19 cases: one call each with `--quick`, a few each in agentic mode.
 
-### Results
+### Historical results
+
+These results used the earlier scorer, which counted every matching finding toward precision.
 
 OwnKey 1.6.0, gpt-oss:120b on Ollama Cloud, 2026-11-08, agentic with the double check: **13 of 15 planted bugs caught, 0.93 precision, and no false alarms on any of the 4 correct changes.** The double check is what took false alarms on correct changes from 2 of 4 to none.
 

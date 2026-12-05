@@ -1,5 +1,6 @@
 import type { Severity, Suggestion } from '../../types/index.js';
 import { meetsSeverity } from '../../utils/severity.js';
+import type { ReviewCoverage } from './run.js';
 import type { ReviewedSuggestion } from './verify.js';
 
 export interface Finding extends ReviewedSuggestion {
@@ -54,13 +55,14 @@ function sarifLevel(sev: Severity): 'error' | 'warning' | 'note' {
 }
 
 /** SARIF 2.1.0, accepted by GitHub code scanning (github/codeql-action/upload-sarif). */
-export function toSarif(findings: Finding[], version: string): object {
+export function toSarif(findings: Finding[], version: string, coverage?: ReviewCoverage): object {
     const ruleIds = [...new Set(findings.map((f) => `ownkey/${f.type}`))];
     return {
         $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
         version: '2.1.0',
         runs: [
             {
+                ...(coverage ? { properties: { coverage } } : {}),
                 tool: {
                     driver: {
                         name: 'OwnKey',
@@ -93,12 +95,21 @@ export function toSarif(findings: Finding[], version: string): object {
 }
 
 /** Markdown summary suitable for a PR comment or job summary. */
-export function toMarkdown(findings: Finding[], scopeLabel: string, model: string): string {
+export function coverageMessage(coverage: ReviewCoverage): string {
+    return `Selected ${coverage.selected} of ${coverage.changed} changed files (${coverage.excluded} excluded, ${coverage.overLimit} over the file limit).`;
+}
+
+export function toMarkdown(findings: Finding[], scopeLabel: string, model: string, coverage?: ReviewCoverage): string {
     const lines: string[] = [];
     lines.push('## OwnKey review');
     lines.push('');
+    if (coverage) lines.push(coverageMessage(coverage), '');
     if (findings.length === 0) {
-        lines.push(`No issues found in ${scopeLabel}. Reviewed with \`${model}\`.`);
+        if (coverage && coverage.selected < coverage.changed) {
+            lines.push(coverage.selected ? 'No findings in the files selected for review.' : 'No changed files were selected for review.');
+        } else {
+            lines.push(`No issues found in ${scopeLabel}. Reviewed with \`${model}\`.`);
+        }
         return lines.join('\n') + '\n';
     }
     const counts = SEVERITY_ORDER.map((s) => [s, findings.filter((f) => f.severity === s).length] as const).filter(([, n]) => n);

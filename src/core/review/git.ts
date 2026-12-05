@@ -59,12 +59,18 @@ export function resolveScope(root: string, opts: { staged?: boolean; base?: stri
     return staged ? { kind: 'staged' } : { kind: 'working' };
 }
 
-export function collectChanges(root: string, scope: ReviewScope): ChangeSet {
-    const args = diffArgs(scope);
-    const files = git(root, ['diff', ...args, '--name-only', '--diff-filter=ACMR', '-z'])
+export function changedFiles(root: string, scope: ReviewScope): string[] {
+    return git(root, ['diff', ...diffArgs(scope), '--name-only', '--no-renames', '--diff-filter=AM', '-z'])
         .split('\0')
         .filter(Boolean);
-    const patch = files.length ? git(root, ['diff', ...args, '--diff-filter=ACMR', '--unified=3', '--no-color', '--', ...files]) : '';
+}
+
+export function collectChanges(root: string, scope: ReviewScope, files: string[]): ChangeSet {
+    // Literal paths prevent filenames containing glob characters from widening the patch.
+    // Treat renames as adds here so an excluded source path cannot enter the diff.
+    const patch = files.length
+        ? git(root, ['--literal-pathspecs', 'diff', ...diffArgs(scope), '--no-renames', '--diff-filter=AM', '--unified=3', '--no-color', '--no-ext-diff', '--no-textconv', '--', ...files])
+        : '';
     return { root, scope, files, patch, changedLines: parseChangedLines(patch) };
 }
 

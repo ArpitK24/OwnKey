@@ -7,7 +7,7 @@ import type { Severity } from '../../types/index.js';
 import { meetsSeverity } from '../../utils/severity.js';
 import { collectChanges, resolveScope, type ReviewScope } from '../review/git.js';
 import { anchorLine, sortFindings, type Finding } from '../review/report.js';
-import { analyzeChanges, prepareReview } from '../review/run.js';
+import { analyzeChanges, prepareReview, reviewCoverage, type ReviewCoverage } from '../review/run.js';
 import { RepoTools, runAgentChat, type AgentStep } from '../review/agent.js';
 import { readState, renderSummaryComment, SUMMARY_MARKER, HELP_TEXT, writeState, type BotState } from './comment.js';
 import { GitHubClient, GitHubError, type IssueComment, type NewReviewComment, type PullInfo, type ReviewComment } from './github.js';
@@ -85,6 +85,7 @@ export interface PullReviewOptions {
 
 export interface PullReviewResult {
     skipped?: string;
+    coverage?: ReviewCoverage;
     findings: Finding[];
     inline: NewReviewComment[];
     outside: Finding[];
@@ -161,9 +162,12 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
     const scope: ReviewScope = incremental ? { kind: 'base', ref: short(state.reviewed!), mergeBase: state.reviewed! } : fullScope;
     const range = incremental ? `${short(state.reviewed!)}..${short(headSha)}` : pull ? `pull request #${pull.number}` : `${o.base}...HEAD`;
 
-    const prChanges = collectChanges(root, fullScope);
-    const target = await prepareReview(root, scope, o.maxFiles ?? config.reviews.maxFiles ?? 25, config.reviews.pathFilters);
-    const skippedFiles = target.changes.files.length - target.selected.length;
+    const maxFiles = o.maxFiles ?? config.reviews.maxFiles ?? 25;
+    const target = await prepareReview(root, scope, maxFiles, config.reviews.pathFilters);
+    const fullTarget = incremental ? await prepareReview(root, fullScope, maxFiles, config.reviews.pathFilters) : target;
+    const prChanges = fullTarget.changes;
+    const inlineChanges = incremental ? collectChanges(root, fullScope, target.selected) : prChanges;
+    const coverage = reviewCoverage(target);
 
     const wantSummary = config.reviews.summary && prChanges.files.length > 0;
     log(`Reviewing ${target.selected.length} file${target.selected.length === 1 ? '' : 's'} in ${range}${wantSummary ? ', and summarizing the pull request' : ''}`);
@@ -210,7 +214,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
             repeated++;
             continue;
         }
-        const line = config.reviews.inlineComments ? nearestCommentable(prChanges.changedLines, f.filePath, f.line) : undefined;
+        const line = config.reviews.inlineComments ? nearestCommentable(inlineChanges.changedLines, f.filePath, f.line) : undefined;
         if (line === undefined) {
             outside.push(f);
             continue;
@@ -218,7 +222,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
         const anchored = { ...f, line };
         let suggestion = toSuggestedChange(f.diff, fileLines(f.filePath));
         // A suggestion must sit wholly inside one hunk of the pull request diff
-        if (suggestion && !rangeCommentable(prChanges.changedLines, f.filePath, suggestion.start, suggestion.end)) suggestion = undefined;
+        if (suggestion && !rangeCommentable(inlineChanges.changedLines, f.filePath, suggestion.start, suggestion.end)) suggestion = undefined;
         const comment: NewReviewComment = suggestion
             ? {
                   path: f.filePath,
@@ -249,8 +253,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
             incremental,
             model: o.modelLabel,
             state: newState,
-            reviewedFiles: target.selected.length,
-            skippedFiles,
+            coverage,
             paused: state.paused,
             note: o.summaryOnly ? 'Summary refreshed. Findings from earlier reviews are in their threads.' : undefined,
         });
@@ -280,7 +283,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
         }
     }
 
-    return { findings, inline, outside, repeated, summary: summary ?? undefined, summaryComment: body, reviewBody, range, incremental, headSha, notPosted };
+    return { coverage, findings, inline, outside, repeated, summary: summary ?? undefined, summaryComment: body, reviewBody, range, incremental, headSha, notPosted };
 }
 
 function rangeCommentable(lines: Map<string, Array<[number, number]>>, file: string, start: number, end: number): boolean {
@@ -416,7 +419,11 @@ export async function handleConversation(o: ConversationOptions): Promise<Conver
                     ? 'Updated the summary and walkthrough.'
                     : result.inline.length || result.outside.length
                       ? `Reviewed ${result.range}: ${result.inline.length + result.outside.length} new finding(s). See the review comments and the summary.`
-                      : `Reviewed ${result.range}. No new issues.`;
+                      : result.findings.some((finding) => finding.verification === 'unverified')
+                        ? `Reviewed ${result.range}. See the summary for unverified findings.`
+                        : result.coverage && result.coverage.selected < result.coverage.changed
+                          ? `See the summary for review coverage in ${result.range}.`
+                          : `Reviewed ${result.range}. No new issues.`;
             await reply(text);
             return { command, reply: text };
         }
@@ -424,17 +431,16 @@ export async function handleConversation(o: ConversationOptions): Promise<Conver
             const pull = await o.client.getPull(pr);
             ensurePullCheckout(o.root, pull, log);
             const fullScope = resolveScope(o.root, { base: pull.base.sha });
-            const changes = collectChanges(o.root, fullScope);
             const config = loadRepoConfig(o.root);
-            const target = await prepareReview(o.root, fullScope, 1000, []);
+            const target = await prepareReview(o.root, fullScope, config.reviews.maxFiles ?? 25, config.reviews.pathFilters);
+            const changes = target.changes;
             const tools = new RepoTools(o.root, fullScope, target.metadata.keys(), new Set(changes.files));
 
             const parts: string[] = [`Pull request #${pr}: ${pull.title}`];
             if (pull.body?.trim()) parts.push(`Description:\n${pull.body.trim().slice(0, 3000)}`);
-            if (inThread) {
+            if (inThread && target.selected.includes(comment.path)) {
                 const thread = (await o.client.listReviewComments(pr)).filter((c) => c.id === threadRoot || c.in_reply_to_id === threadRoot);
                 parts.push(`The question is in a review thread on ${comment.path} line ${comment.line ?? comment.original_line ?? '?'}.`);
-                if (comment.diff_hunk) parts.push('```diff\n' + String(comment.diff_hunk) + '\n```');
                 const history = thread
                     .filter((c) => c.id !== comment.id)
                     .map((c) => `${c.user?.login ?? 'someone'}: ${c.body.replace(/<!--[\s\S]*?-->/g, '').trim()}`)
