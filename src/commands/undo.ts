@@ -5,6 +5,7 @@ import chalk from 'chalk';
 import inquirer from 'inquirer';
 
 let assumeYes = false;
+let forceRestore = false;
 
 /** Confirm, honouring --yes and refusing to hang when there is no terminal. */
 async function confirmOrYes(message: string): Promise<boolean> {
@@ -19,12 +20,14 @@ async function confirmOrYes(message: string): Promise<boolean> {
 export const undoCommand = new Command('undo')
     .description('Undo a previously applied suggestion')
     .argument('[backup-id]', 'Backup ID to restore (optional)')
+    .option('--force', 'Overwrite later edits or restore a backup without content hashes')
     .option('--list', 'List recent applies')
     .option('--last', 'Undo the most recent apply')
     .option('--all', 'Undo all applies from today')
     .option('-y, --yes', 'Skip the confirmation prompt')
     .action(async (backupId, options) => {
         try {
+            forceRestore = Boolean(options.force);
             assumeYes = Boolean(options.yes);
             const backupManager = new BackupManager();
 
@@ -124,7 +127,7 @@ async function undoBackup(backupManager: BackupManager, backupId: string): Promi
     }
 
     // Restore
-    await rollbackBackup(backupId, backupManager);
+    await rollbackBackup(backupId, backupManager, forceRestore);
 
     logger.success('Files restored successfully!');
     console.log(chalk.green(`\n✓ Restored ${metadata.files.length + (metadata.created?.length ?? 0)} file(s) from backup\n`));
@@ -164,7 +167,7 @@ async function undoAllToday(backupManager: BackupManager): Promise<void> {
     // Restore in reverse order (newest first)
     for (const backup of todayBackups) {
         console.log(chalk.gray(`\n  Restoring ${backup.id}...`));
-        await rollbackBackup(backup.id, backupManager);
+        await rollbackBackup(backup.id, backupManager, forceRestore);
     }
 
     logger.success(`Restored ${todayBackups.length} backup(s)`);

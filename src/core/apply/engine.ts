@@ -168,7 +168,8 @@ export class ApplyEngine {
                 backupId = await this.backupManager.createBackup(
                     toWrite.map((c) => c.absPath),
                     `apply-${suggestionId}`,
-                    root
+                    root,
+                    new Map(toWrite.map((c) => [c.absPath, c.newContent]))
                 );
                 logger.verbose(`Backup created: ${backupId}`);
             }
@@ -184,7 +185,8 @@ export class ApplyEngine {
             } catch (error) {
                 if (backupId) {
                     logger.warn('Write failed, restoring backup...');
-                    await this.backupManager.restore(backupId);
+                    // A partial write cannot match the planned hashes.
+                    await this.backupManager.restore(backupId, undefined, true);
                 }
                 return fail(`Write failed: ${(error as Error).message}`, warnings);
             }

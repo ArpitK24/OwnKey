@@ -414,6 +414,7 @@ Exit codes: `0` success, `1` the `--fail-on` gate tripped, `2` the review could 
 | `--last` | Undo the most recent apply. |
 | `--list` | List recent applies. |
 | `--all` | Undo all applies from today. |
+| `--force` | Allow undo to overwrite later edits or remove edited files created by apply. Required for older backups without hashes. Save your work first. |
 | `-y, --yes` | Skip the confirmation prompt. |
 
 #### Global options
