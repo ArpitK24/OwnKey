@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdirSync, unlinkSync, writeFileSync } from 'fs';
+import { readFileSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { ownkey, makeHome } from '../helpers/cli';
 import { startMockGitHub } from '../helpers/mock-github';
@@ -62,7 +62,7 @@ describe('ownkey pr', () => {
         git(repo, 'add', '.');
         git(repo, 'commit', '-qm', 'orders');
         gh = await startMockGitHub({ number: 7, title: 'Add orders', head: git(repo, 'rev-parse', 'HEAD'), base });
-        env = { GITHUB_TOKEN: 'test-token', GITHUB_API_URL: gh.url, GITHUB_ACTIONS: '', GITHUB_EVENT_PATH: '', GITHUB_REPOSITORY: 'o/r' };
+        env = { GITHUB_SERVER_URL: 'https://github.com', GITHUB_TOKEN: 'test-token', GITHUB_API_URL: gh.url, GITHUB_ACTIONS: '', GITHUB_EVENT_PATH: '', GITHUB_REPOSITORY: 'o/r' };
         const cfg = await ownkey(['config', '--provider', 'ollama', '--endpoint', model.url, '--model', 'mock-coder', '--no-database', '--yes'], { home });
         expect(cfg.code).toBe(0);
     });
@@ -86,7 +86,9 @@ describe('ownkey pr', () => {
     });
 
     it('posts a summary comment and one review with inline comments and a suggestion', async () => {
-        const r = await ownkey(['pr', 'review', '--pr', '7', '--repo', 'o/r'], { home, cwd: repo, env });
+        const path = join(home, 'review.json');
+        const start = model.state.prompts.length;
+        const r = await ownkey(['pr', 'review', '--pr', '7', '--repo', 'o/r', '--json-output', path], { home, cwd: repo, env });
         expect(r.code, r.out).toBe(0);
         expect(gh.state.requests.every((q) => q.auth === 'Bearer test-token')).toBe(true);
         expect(gh.state.reviews).toHaveLength(1);
@@ -103,6 +105,17 @@ describe('ownkey pr', () => {
 
         expect(gh.state.issueComments).toHaveLength(1);
         const summary = gh.state.issueComments[0].body;
+        const revision = gh.state.pull.head.sha;
+        const url = `https://github.com/o/r/blob/${revision}/src/orders.js#L5`;
+        const report = JSON.parse(readFileSync(path, 'utf8'));
+        expect(report.findings[0].receipt).toEqual({
+            method: 'second-pass', source: 'head', revision, url, file: 'src/orders.js',
+            line: 5, startLine: 1, endLine: 7, reason: 'checked',
+        });
+        expect(summary.match(/Why OwnKey confirmed this/g)).toHaveLength(2);
+        expect(summary).toContain(url);
+        expect(summary).toContain('checked');
+        expect(model.state.prompts.slice(start).filter(p => p.includes('double-checking another reviewer'))).toHaveLength(1);
         expect(summary.startsWith('<!-- ownkey-review -->')).toBe(true);
         expect(summary).toContain('**Estimated review effort:** 2/5 (about 8 min)');
         expect(summary).toContain('### Worth a close look');
@@ -144,6 +157,7 @@ describe('ownkey pr', () => {
         const r = await ownkey(['pr', 'review', '--pr', '7', '--repo', 'o/r', '--full'], { home, cwd: repo, env });
         expect(r.code, r.out).toBe(0);
         expect(gh.state.reviews).toHaveLength(2);
+        expect(gh.state.issueComments[0].body).toContain('Why OwnKey confirmed this');
         expect(gh.state.issueComments[0].body).toMatch(/No new issues in pull request #7\. \d+ earlier findings? still stands?/);
     });
 
@@ -274,6 +288,7 @@ describe('ownkey pr', () => {
             const summary = gh.state.issueComments[0].body;
             expect(summary).toContain('No new confirmed findings');
             expect(summary).toContain('Unverified findings');
+            expect(summary).not.toContain('Why OwnKey confirmed this');
             expect(summary).toContain('Zero page size');
             expect(gh.state.reviews).toHaveLength(previousReviews);
 
@@ -374,5 +389,24 @@ describe('ownkey pr', () => {
         } finally {
             unlinkSync(config);
         }
+    });
+
+    it('links an incremental deletion to the last reviewed commit', async () => {
+        const args = ['pr', 'review', '--pr', '7', '--repo', 'o/r'];
+        model.state.findings = [];
+        expect((await ownkey([...args, '--full'], { home, cwd: repo, env })).code).toBe(0);
+        const prior = git(repo, 'rev-parse', 'HEAD');
+        git(repo, 'rm', 'src/db.js');
+        git(repo, 'commit', '-qm', 'delete db');
+        gh.state.pull.head.sha = git(repo, 'rev-parse', 'HEAD');
+        model.state.findings = [{ ...FINDINGS[0], filePath: 'src/db.js', line: 2, diff: '' }];
+        const path = join(home, 'deletion.json');
+        const run = await ownkey([...args, '--json-output', path], { home, cwd: repo, env });
+        expect(run.code, run.out).toBe(0);
+        const report = JSON.parse(readFileSync(path, 'utf8'));
+        expect(report.incremental).toBe(true);
+        const url = `https://github.com/o/r/blob/${prior}/src/db.js#L2`;
+        expect(report.findings[0].receipt).toMatchObject({ source: 'deleted', revision: prior, url });
+        expect(gh.state.issueComments[0].body).toContain(url);
     });
 });
