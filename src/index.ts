@@ -44,11 +44,9 @@ program.addCommand(prCommand);
 // Note: the hook is registered on the root program, so `thisCommand` is always the
 // root. The command actually being run is the second argument (`actionCommand`).
 program.hook('preAction', async (thisCommand, actionCommand) => {
-    if (actionCommand.name() === 'doctor') {
-        logger.useStderr();
-        return; // Never connect to a database or create log files for diagnostics.
-    }
-    await logger.init();
+    const doctor = actionCommand.name() === 'doctor';
+    await logger.init(!doctor);
+    if (doctor) logger.useStderr();
 
     // Global flags live on the root program
     const opts = thisCommand.opts();
@@ -62,7 +60,7 @@ program.hook('preAction', async (thisCommand, actionCommand) => {
     }
 
     // `config` must always run, even with no configuration yet; it never needs the database.
-    if (actionCommand.name() === 'config') {
+    if (doctor || actionCommand.name() === 'config') {
         return;
     }
 

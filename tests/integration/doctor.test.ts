@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
+import { readdirSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { makeHome, ownkey } from '../helpers/cli';
 import { startMockOllama } from '../helpers/mock-ollama';
@@ -28,6 +28,16 @@ function fixture(endpoint = 'http://127.0.0.1:1') {
 }
 
 describe('ownkey doctor', () => {
+    it('keeps verbose diagnostics on stderr without writing to an existing logs folder', async () => {
+        const { cwd, home } = fixture();
+        const logs = join(home, '.ownkey', 'logs');
+        mkdirSync(logs);
+        const result = await ownkey(['--verbose', 'doctor', '--offline', '--format', 'json'], { cwd, home });
+        expect(JSON.parse(result.stdout).ok).toBe(true);
+        expect(result.stderr).toContain('Loaded configuration');
+        expect(readdirSync(logs)).toEqual([]);
+    });
+
     it('matches staged review selection and explains every skipped file without generating a review', async () => {
         const mock = await startMockOllama();
         try {
