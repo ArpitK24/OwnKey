@@ -1,6 +1,7 @@
-import { basename } from 'path';
+import { MAX_FILE_SIZE_BYTES } from '../../config/defaults.js';
+import { basename, extname, join } from 'path';
 import { FileScanner } from '../scanner.js';
-import { changedFiles, collectChanges, readForReview, type ChangeSet, type ReviewScope } from './git.js';
+import { changedPaths, readTextBlob, collectChanges, readForReview, type ChangeSet, type ReviewScope } from './git.js';
 import type { AIProvider } from '../../ai/provider.js';
 import { verifyFindings, type ReviewedSuggestion } from './verify.js';
 import { RepoTools, runAgentReview, type AgentStep } from './agent.js';
@@ -9,6 +10,7 @@ import { passesPathFilters, reviewGuidance, type RepoConfig } from '../../config
 
 export interface ReviewTarget {
     changes: ChangeSet;
+    snapshots: Map<string, string>;
     changedFileCount: number;
     /** Changed files that pass ignore/size/binary rules */
     reviewable: string[];
@@ -20,17 +22,41 @@ export interface ReviewTarget {
 
 /** Work out which changed files to review, honouring .gitignore/.ownkeyignore, size and binary rules. */
 export async function prepareReview(root: string, scope: ReviewScope, maxFiles = 25, pathFilters: string[] = []): Promise<ReviewTarget> {
-    const files = changedFiles(root, scope);
+    if (!Number.isSafeInteger(maxFiles) || maxFiles < 1) throw new Error('--max-files must be a positive integer');
+    // Stable sort preserves Git order within each group, including before snapshot capture.
+    const paths = changedPaths(root, scope).sort((a, b) => Number(a.deleted) - Number(b.deleted));
     const scanner = new FileScanner(root);
     const scanned = await scanner.scan();
     const metadata = new Map(scanned.files
         .map((f) => [f.relativePath.replace(/\\/g, '/'), f] as const)
         .filter(([file]) => passesPathFilters(file, pathFilters)));
-    const reviewable = files.filter((f) => metadata.has(f));
+    const snapshots = new Map<string, string>();
+    for (const { file, deleted, regular, blob } of paths) {
+        if (!regular) {
+            metadata.delete(file);
+            continue;
+        }
+        if (!blob) continue;
+        // A working copy may be missing, recreated or different from the index.
+        metadata.delete(file);
+        if (!scanner.allowsBlob(file) || !passesPathFilters(file, pathFilters)) continue;
+        const text = readTextBlob(root, blob, MAX_FILE_SIZE_BYTES);
+        if (text === undefined) continue;
+        metadata.set(file, {
+            path: join(root, file), relativePath: file, extension: extname(file),
+            size: Buffer.byteLength(text), lastModified: new Date(0),
+        });
+        if (snapshots.size < maxFiles) snapshots.set(file, deleted ? text.split('\n').map(line => `[deleted] ${line}`).join('\n') : text);
+    }
+    const reviewable = paths.map(({ file }) => file).filter((f) => metadata.has(f));
     const selected = reviewable.slice(0, maxFiles);
-    for (const skipped of reviewable.slice(selected.length)) metadata.delete(skipped);
-    const changes = collectChanges(root, scope, selected);
-    return { changes, changedFileCount: files.length, reviewable, selected, metadata };
+    for (const skipped of reviewable.slice(selected.length)) {
+        metadata.delete(skipped);
+        snapshots.delete(skipped);
+    }
+    const deleted = new Set(paths.filter(p => p.deleted).map(p => p.file));
+    const changes = collectChanges(root, scope, selected, deleted);
+    return { changes, snapshots, changedFileCount: paths.length, reviewable, selected, metadata };
 }
 
 export interface ReviewCoverage {
@@ -70,7 +96,7 @@ export interface AnalyzeOptions {
  */
 export async function analyzeChanges(root: string, scope: ReviewScope, target: ReviewTarget, provider: AIProvider, options: AnalyzeOptions = {}): Promise<ReviewedSuggestion[]> {
     const budget = fitContext(
-        target.selected.map((f) => ({ ...target.metadata.get(f)!, content: readForReview(root, scope, f) })),
+        target.selected.map((f) => ({ ...target.metadata.get(f)!, content: target.snapshots.get(f) ?? readForReview(root, scope, f) })),
         target.changes.patch
     );
     const contents: FileContent[] = budget.files;
@@ -87,7 +113,7 @@ export async function analyzeChanges(root: string, scope: ReviewScope, target: R
     if (options.quick) {
         for await (const s of provider.analyze(context)) raw.push(s);
     } else {
-        const tools = new RepoTools(root, scope, target.metadata.keys(), new Set(target.changes.files));
+        const tools = new RepoTools(root, scope, target.metadata.keys(), new Set(target.changes.files), target.snapshots);
         raw.push(...(await runAgentReview(provider, context, tools, { maxSteps: options.maxSteps, onStep: options.onStep })).suggestions);
     }
 
@@ -96,7 +122,7 @@ export async function analyzeChanges(root: string, scope: ReviewScope, target: R
     if (!(options.doubleCheck ?? !options.quick)) return found.map((finding) => ({ ...finding, verification: 'unverified' }));
     const readLines = (file: string) => {
         try {
-            return readForReview(root, scope, file).split('\n');
+            return (target.snapshots.get(file) ?? readForReview(root, scope, file)).split('\n');
         } catch {
             return undefined;
         }

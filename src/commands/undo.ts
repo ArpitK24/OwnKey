@@ -5,6 +5,7 @@ import chalk from 'chalk';
 import inquirer from 'inquirer';
 
 let assumeYes = false;
+let forceRestore = false;
 
 /** Confirm, honouring --yes and refusing to hang when there is no terminal. */
 async function confirmOrYes(message: string): Promise<boolean> {
@@ -19,12 +20,14 @@ async function confirmOrYes(message: string): Promise<boolean> {
 export const undoCommand = new Command('undo')
     .description('Undo a previously applied suggestion')
     .argument('[backup-id]', 'Backup ID to restore (optional)')
+    .option('--force', 'Overwrite later edits or restore a backup without content hashes')
     .option('--list', 'List recent applies')
     .option('--last', 'Undo the most recent apply')
     .option('--all', 'Undo all applies from today')
     .option('-y, --yes', 'Skip the confirmation prompt')
     .action(async (backupId, options) => {
         try {
+            forceRestore = Boolean(options.force);
             assumeYes = Boolean(options.yes);
             const backupManager = new BackupManager();
 
@@ -41,7 +44,7 @@ export const undoCommand = new Command('undo')
             }
 
             if (options.last) {
-                const latest = (await backupManager.listBackups())[0];
+                const latest = (await backupManager.listBackups(true))[0];
                 if (!latest) {
                     console.log(chalk.yellow('\n  Nothing to undo.\n'));
                     return;
@@ -73,7 +76,7 @@ export const undoCommand = new Command('undo')
 async function listRecentApplies(backupManager: BackupManager): Promise<void> {
     console.log(chalk.bold('\n📋 Recent Applies:\n'));
 
-    const backups = await backupManager.listBackups();
+    const backups = await backupManager.listBackups(true);
 
     if (backups.length === 0) {
         console.log(chalk.gray('  No backups found.\n'));
@@ -83,7 +86,7 @@ async function listRecentApplies(backupManager: BackupManager): Promise<void> {
     for (const backup of backups.slice(0, 10)) {
         const timeAgo = getTimeAgo(backup.timestamp);
         console.log(
-            `  ${chalk.cyan(backup.id)} - ${chalk.gray(timeAgo)} - ${backup.fileCount} file(s)`
+            `  ${chalk.cyan(backup.id)} - ${chalk.gray(timeAgo)} - ${backup.fileCount} file(s)${backup.cleanupPending ? " (cleanup pending)" : ""}`
         );
     }
 
@@ -102,6 +105,14 @@ async function undoBackup(backupManager: BackupManager, backupId: string): Promi
     if (!metadata) {
         logger.error(`Backup not found: ${backupId}. See: ownkey undo --list`);
         process.exitCode = 1;
+        return;
+    }
+
+    if (backupManager.filesRestored(backupId)) {
+        if (await confirmOrYes('Files already restored. Retry cleanup only?')) {
+            await rollbackBackup(backupId, backupManager);
+            logger.success('Rollback cleanup completed. Files unchanged.');
+        }
         return;
     }
 
@@ -124,7 +135,7 @@ async function undoBackup(backupManager: BackupManager, backupId: string): Promi
     }
 
     // Restore
-    await rollbackBackup(backupId, backupManager);
+    await rollbackBackup(backupId, backupManager, forceRestore);
 
     logger.success('Files restored successfully!');
     console.log(chalk.green(`\n✓ Restored ${metadata.files.length + (metadata.created?.length ?? 0)} file(s) from backup\n`));
@@ -134,7 +145,7 @@ async function undoBackup(backupManager: BackupManager, backupId: string): Promi
  * Undo all applies from today
  */
 async function undoAllToday(backupManager: BackupManager): Promise<void> {
-    const backups = await backupManager.listBackups();
+    const backups = await backupManager.listBackups(true);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
@@ -151,7 +162,7 @@ async function undoAllToday(backupManager: BackupManager): Promise<void> {
 
     console.log(chalk.bold(`\n🔄 Found ${todayBackups.length} apply(ies) from today:\n`));
     for (const backup of todayBackups) {
-        console.log(`  ${chalk.cyan(backup.id)} - ${backup.fileCount} file(s)`);
+        console.log(`  ${chalk.cyan(backup.id)} - ${backup.fileCount} file(s)${backup.cleanupPending ? " (cleanup pending)" : ""}`);
     }
 
     const confirm = await confirmOrYes(`Undo all ${todayBackups.length} apply(ies)?`);
@@ -164,7 +175,7 @@ async function undoAllToday(backupManager: BackupManager): Promise<void> {
     // Restore in reverse order (newest first)
     for (const backup of todayBackups) {
         console.log(chalk.gray(`\n  Restoring ${backup.id}...`));
-        await rollbackBackup(backup.id, backupManager);
+        await rollbackBackup(backup.id, backupManager, forceRestore);
     }
 
     logger.success(`Restored ${todayBackups.length} backup(s)`);
@@ -174,7 +185,7 @@ async function undoAllToday(backupManager: BackupManager): Promise<void> {
  * Interactive undo - let user choose from list
  */
 async function interactiveUndo(backupManager: BackupManager): Promise<void> {
-    const backups = await backupManager.listBackups();
+    const backups = await backupManager.listBackups(true);
 
     if (backups.length === 0) {
         console.log(chalk.yellow('\n  No backups found.\n'));
@@ -184,7 +195,7 @@ async function interactiveUndo(backupManager: BackupManager): Promise<void> {
     console.log(chalk.bold('\n📋 Select backup to restore:\n'));
 
     const choices = backups.slice(0, 10).map((backup) => ({
-        name: `${backup.id} - ${getTimeAgo(backup.timestamp)} - ${backup.fileCount} file(s)`,
+        name: `${backup.id} - ${getTimeAgo(backup.timestamp)} - ${backup.fileCount} file(s)${backup.cleanupPending ? " (cleanup pending)" : ""}`,
         value: backup.id,
     }));
 

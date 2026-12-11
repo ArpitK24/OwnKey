@@ -283,6 +283,13 @@ describe('ownkey pr', () => {
             expect(gh.state.reviews).toHaveLength(previousReviews + 1);
             expect(gh.state.reviews.at(-1).comments[0].body).toContain('Zero page size');
             expect(confirmed.stderr).toContain('confirmed issues');
+
+            const rerun = await ownkey(args, { home, cwd: repo, env });
+            expect(rerun.code, rerun.out).toBe(1);
+            expect(rerun.stderr).toContain('confirmed issues');
+            expect(gh.state.reviews).toHaveLength(previousReviews + 1);
+            const stricter = await ownkey([...args.slice(0, -1), 'critical'], { home, cwd: repo, env });
+            expect(stricter.code, stricter.out).toBe(0);
         } finally {
             model.state.verificationLimit = Infinity;
         }
@@ -311,5 +318,61 @@ describe('ownkey pr', () => {
         const noPr = await ownkey(['pr', 'review'], { home, cwd: repo, env });
         expect(noPr.code).toBe(2);
         expect(noPr.out).toContain('--base');
+    });
+
+    it('retries files omitted by a capped incremental review after the next push', async () => {
+        model.state.findings = [];
+        const args = ['pr', 'review', '--pr', '7', '--repo', 'o/r'];
+        const opts = { home, cwd: repo, env };
+        const push = (...files: string[]) => {
+            for (const file of files) writeFileSync(join(repo, 'src', file), 'export const n = 1;\n');
+            git(repo, 'add', 'src');
+            git(repo, 'commit', '-qm', 'add files');
+            gh.state.pull.head.sha = git(repo, 'rev-parse', 'HEAD');
+        };
+        expect((await ownkey([...args, '--full'], opts)).code).toBe(0);
+        push('first.js', 'omitted.js');
+        const capped = await ownkey([...args, '--max-files', '1'], opts);
+        expect(capped.code, capped.out).toBe(0);
+        expect(gh.state.issueComments[0].body).toContain('1 over the file limit');
+        push('later.js');
+        const start = model.state.prompts.length;
+        const retry = await ownkey([...args, '--max-files', '10'], opts);
+        expect(retry.code, retry.out).toBe(0);
+        const prompt = model.state.prompts.slice(start).find(p => p.includes('Changes Under Review'))!;
+        expect(prompt).toContain('### src/omitted.js');
+        expect(prompt).toContain('### src/later.js');
+        expect(prompt).not.toContain('### src/orders.js');
+        expect((await ownkey(args, opts)).stderr).toContain('already reviewed');
+    });
+
+    it('prioritizes live changes and blocks capped gates on both CLIs, including reruns', async () => {
+        git(repo, 'rm', 'src/old.js');
+        writeFileSync(join(repo, 'src', 'z-live.js'), 'export const live = 0;\n');
+        git(repo, 'add', 'src');
+        git(repo, 'commit', '-qm', 'delete old and add live');
+        gh.state.pull.head.sha = git(repo, 'rev-parse', 'HEAD');
+        const config = join(repo, '.ownkey.yml');
+        writeFileSync(config, 'reviews:\n  path_filters: ["src/old.js", "src/z-live.js"]\n');
+        try {
+            for (const args of [['pr', 'review', '--pr', '7', '--repo', 'o/r'], ['review', '--base', 'main', '--format', 'json']]) {
+                const run = (limit: string) => ownkey([...args, '--max-files', limit, '--fail-on', 'high'], { home, cwd: repo, env });
+                model.state.findings = [];
+                for (let i = 0; i < 2; i++) {
+                    const start = model.state.prompts.length;
+                    const capped = await run('1');
+                    expect(capped.code, capped.out).toBe(3);
+                    expect(capped.stderr).toContain('--max-files 2');
+                    const prompt = model.state.prompts.slice(start).find(p => p.includes('Changes Under Review'))!;
+                    expect(prompt).toContain('### src/z-live.js');
+                    expect(prompt).not.toContain('### src/old.js');
+                }
+                expect((await run('2')).code).toBe(0);
+                model.state.findings = [{ ...FINDINGS[0], filePath: 'src/z-live.js', line: 1, diff: '' }];
+                expect((await run('1')).code).toBe(1);
+            }
+        } finally {
+            unlinkSync(config);
+        }
     });
 });

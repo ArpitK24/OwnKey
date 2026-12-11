@@ -237,8 +237,12 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
     }
 
     const verificationIncomplete = (o.doubleCheck ?? !o.quick) && suggestions.some((s) => s.verification === 'unverified');
-    // Keep the prior checkpoint so failed verification can be retried on the same head.
-    const newState: BotState = { reviewed: o.summaryOnly || verificationIncomplete ? state.reviewed : headSha, ...(state.paused ? { paused: true } : {}) };
+    // Resume from the same base until every eligible file fits. A capped full
+    // review may include files older than the previous incremental checkpoint.
+    const reviewed = coverage.overLimit > 0
+        ? (incremental ? state.reviewed : undefined)
+        : (o.summaryOnly || verificationIncomplete ? state.reviewed : headSha);
+    const newState: BotState = { reviewed, ...(state.paused ? { paused: true } : {}) };
     const reviewBody = inline.length ? `OwnKey found ${inline.length} issue${inline.length === 1 ? '' : 's'} in ${range}. The summary comment has the overview.` : undefined;
 
     const render = (postedNow: Finding[], outsideNow: Finding[]) =>
@@ -434,7 +438,7 @@ export async function handleConversation(o: ConversationOptions): Promise<Conver
             const config = loadRepoConfig(o.root);
             const target = await prepareReview(o.root, fullScope, config.reviews.maxFiles ?? 25, config.reviews.pathFilters);
             const changes = target.changes;
-            const tools = new RepoTools(o.root, fullScope, target.metadata.keys(), new Set(changes.files));
+            const tools = new RepoTools(o.root, fullScope, target.metadata.keys(), new Set(changes.files), target.snapshots);
 
             const parts: string[] = [`Pull request #${pr}: ${pull.title}`];
             if (pull.body?.trim()) parts.push(`Description:\n${pull.body.trim().slice(0, 3000)}`);

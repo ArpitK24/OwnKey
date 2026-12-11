@@ -188,6 +188,13 @@ describe('ownkey CLI', () => {
         expect(list.out).toContain(backupId);
 
         expect((await ownkey(['undo', backupId], { home })).code).toBe(1); // no terminal, no --yes
+        const file = join(project, 'src', 'total.js');
+        writeFileSync(file, patched + '// later edit');
+        const conflict = await ownkey(['undo', backupId, '--yes'], { home });
+        expect(conflict.code).toBe(1);
+        expect(conflict.out).toContain('Changed since apply');
+        expect(readFileSync(file, 'utf-8')).toBe(patched + '// later edit');
+        writeFileSync(file, patched);
         const undo = (await ownkey(['undo', backupId, '--yes'], { home, cwd: home }));
         expect(undo.code).toBe(0);
         expect(readFileSync(join(project, 'src', 'total.js'), 'utf-8')).toBe(BUGGY);
@@ -201,7 +208,10 @@ describe('ownkey CLI', () => {
         expect(existsSync(created)).toBe(true);
 
         const backupId = r.out.match(/ownkey undo (\S+)/)![1];
-        expect((await ownkey(['undo', backupId, '--yes'], { home })).code).toBe(0);
+        writeFileSync(created, 'my later edits');
+        expect((await ownkey(['undo', backupId, '--yes'], { home })).code).toBe(1);
+        expect(readFileSync(created, 'utf-8')).toBe('my later edits');
+        expect((await ownkey(['undo', backupId, '--yes', '--force'], { home })).code).toBe(0);
         expect(existsSync(created)).toBe(false);
     });
 

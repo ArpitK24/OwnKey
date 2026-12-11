@@ -33,7 +33,7 @@
 
 ## Set it up in two minutes
 
-1. Add your model key as a repository secret (Settings, then Secrets and variables, then Actions). It never leaves GitHub's secret store and is never written to your repository.
+1. Add your model key as a repository secret (Settings, then Secrets and variables, then Actions). The workflow passes it to OwnKey at runtime. Keep the key out of your repository.
 2. Commit this workflow:
 
 
@@ -65,10 +65,11 @@ jobs:
       - uses: ArpitK24/OwnKey@v1
         with:
           provider: anthropic
+          fail-on: ${{ vars.OWNKEY_FAIL_ON }}
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Open a pull request and the review appears within a few minutes. With Ollama Cloud, use `provider: ollama`, `endpoint: https://ollama.com`, `model: gpt-oss:120b`, and your Ollama key as `api-key`.
+Open a pull request from a branch in the same repository and the review appears within a few minutes. With Ollama Cloud, use `provider: ollama`, `endpoint: https://ollama.com`, `model: gpt-oss:120b`, and your Ollama key as `api-key`.
 
 ### What lands on the pull request
 
@@ -94,7 +95,7 @@ This prints the summary comment and every inline comment exactly as they would b
 | `model` | provider default | Any model your key can access. |
 | `endpoint` | | Ollama URL (`https://ollama.com` for Ollama Cloud) or an OpenAI-compatible base URL. |
 | `severity` | `.ownkey.yml`, else `low` | Minimum severity to report. |
-| `fail-on` | | Fail the job when a confirmed finding is at or above this severity. |
+| `fail-on` | | Fail the job when a confirmed finding is at or above this severity. Gated runs review the full PR up to the file limit, including on reruns. If eligible files remain over the limit, the check cannot pass. This can increase model usage. |
 | `max-files` | `.ownkey.yml`, else `25` | Maximum changed files to review per run. |
 | `max-steps` | `6` | Tool rounds the reviewer may use to investigate. |
 | `comment` | `true` | Post on the pull request. With `false`, results go only to the job summary and SARIF. |
@@ -102,7 +103,9 @@ This prints the summary comment and every inline comment exactly as they would b
 | `base` | `HEAD~1` | For `push` events only: the ref to review against. |
 | `version` | `latest` | OwnKey version from npm. |
 
-On a pull request from a fork, GitHub gives the workflow a read-only token, so OwnKey cannot comment. The review still runs and its findings go to the job summary and SARIF.
+Leave the repository variable `OWNKEY_FAIL_ON` unset for optional reviews, or set it to `high` to require the severity gate. Keep the job enabled for fork PRs. [GitHub withholds repository secrets by default](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories). When the provider key is unavailable on a fork, the action skips an optional review with a notice and fails a configured gate. Neither case produces a review or SARIF file. A job skipped by a workflow condition can satisfy a required check without evaluating the gate.
+
+To review a fork locally, check out the PR and run `ownkey review --base origin/main` with your configured provider. Keep untrusted PR code away from privileged workflow credentials.
 
 ### .ownkey.yml
 
@@ -366,7 +369,7 @@ Outside an interactive terminal (pipes, scripts, CI), or with `OWNKEY_NO_UI=1` s
 | `--fail-on <level>` | Exit with code 1 when a confirmed finding is at or above this severity. |
 | `--max-files <n>` | Maximum changed files to review. Default `25`. |
 
-Exit codes: `0` success, `1` the `--fail-on` gate tripped, `2` the review could not run.
+Exit codes: `0` success, `1` the `--fail-on` gate tripped, `2` the review could not run, `3` a gated review exceeded the file limit. Added and modified files take priority over deletions. Increase `--max-files` to cover the remaining files. Intentionally excluded paths do not count against the gate.
 
 #### `ownkey bench`
 
@@ -409,11 +412,14 @@ Exit codes: `0` success, `1` the `--fail-on` gate tripped, `2` the review could 
 
 #### `ownkey undo [backup-id]`
 
+If bookkeeping fails after files are restored, undo exits with an error. Run `ownkey undo --list` to find backups marked **cleanup pending**. Retry with `ownkey undo <backup-id>` to finish cleanup without rewriting files. Older backups marked restored may appear once for reconciliation.
+
 | Option | Description |
 |---|---|
 | `--last` | Undo the most recent apply. |
 | `--list` | List recent applies. |
 | `--all` | Undo all applies from today. |
+| `--force` | Allow undo to overwrite later edits or remove edited files created by apply. Required for older backups without hashes. Save your work first. |
 | `-y, --yes` | Skip the confirmation prompt. |
 
 #### Global options
@@ -449,7 +455,7 @@ ownkey config --provider openai \
 2. The diff is shown and you confirm (skipped with `--auto`, not available without a terminal unless `--auto` is set).
 3. A backup of every affected file is written to `~/.ownkey/backups`.
 4. Changes are written, preserving the file's line endings. New files proposed by the model are created.
-5. With `--verify`, your command runs in the project. If it exits non-zero, the backup is restored immediately.
+5. With `--verify`, your command runs in the project. If it exits non-zero, OwnKey restores the backup. For files touched by the apply, it saves any differing regular-file contents under `~/.ownkey/backups/<backup-id>/verification/` before reverting. This includes concurrent edits. Changes outside the apply are left alone.
 6. The suggestion is marked applied, so it cannot be applied twice by accident.
 
 `ownkey undo` reverses step 4 exactly, including removing files that the apply created.

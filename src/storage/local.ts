@@ -1,4 +1,5 @@
-import { writeFile, readFile, mkdir } from 'fs/promises';
+import { randomUUID } from 'crypto';
+import { writeFile, readFile, mkdir, rename, rm } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
@@ -151,7 +152,10 @@ export class LocalStorage {
      * After an undo: mark the suggestions applied with this backup as pending again
      */
     async clearApplied(backupId: string): Promise<void> {
-        const all = await this.loadAllSuggestions();
+        // Cleanup must distinguish inaccessible/corrupt storage from an empty list.
+        await this.init();
+        const all: StoredSuggestion[] = JSON.parse(await readFile(this.suggestionsFile, 'utf-8'));
+        if (!Array.isArray(all)) throw new Error('Invalid suggestions file');
         let changed = false;
         for (const s of all) {
             if (s.backupId === backupId) {
@@ -160,7 +164,14 @@ export class LocalStorage {
                 changed = true;
             }
         }
-        if (changed) await writeFile(this.suggestionsFile, JSON.stringify(all, null, 2));
+        if (!changed) return;
+        const temporary = `${this.suggestionsFile}.${randomUUID()}.tmp`;
+        try {
+            await writeFile(temporary, JSON.stringify(all, null, 2), { mode: 0o600 });
+            await rename(temporary, this.suggestionsFile);
+        } finally {
+            await rm(temporary, { force: true });
+        }
     }
 
     /**

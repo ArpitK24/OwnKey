@@ -8,7 +8,7 @@ import { AIProviderFactory } from '../ai/factory.js';
 import { configManager } from '../config/manager.js';
 import { parseSeverity } from '../utils/severity.js';
 import { gitRoot } from '../core/review/git.js';
-import { toSarif, tripsSeverityGate } from '../core/review/report.js';
+import { toSarif, reviewGateFailure } from '../core/review/report.js';
 import { GitHubClient } from '../core/pr/github.js';
 import { handleConversation, reviewPull } from '../core/pr/bot.js';
 
@@ -71,6 +71,7 @@ const reviewSub = new Command('review')
             if (!local && !token() && !options.dryRun) throw new Error('Set GITHUB_TOKEN (or GH_TOKEN) to post the review, or add --dry-run.');
 
             const { provider, modelLabel } = await providerAndLabel();
+            const failOn = parseSeverity(options.failOn);
             const result = await reviewPull({
                 root,
                 provider,
@@ -80,13 +81,14 @@ const reviewSub = new Command('review')
                 base: options.base,
                 dryRun: options.dryRun || local,
                 trigger: options.force ? 'command' : 'auto',
-                full: options.full,
+                // A posting checkpoint cannot prove that a severity gate passed.
+                full: options.full || Boolean(failOn),
                 summaryOnly: options.summaryOnly,
                 quick: options.quick,
                 doubleCheck: options.quick ? false : options.doubleCheck,
                 maxSteps: Math.max(0, parseInt(options.maxSteps, 10) || 0),
                 minSeverity: parseSeverity(options.severity),
-                maxFiles: options.maxFiles ? parseInt(options.maxFiles, 10) : undefined,
+                maxFiles: options.maxFiles === undefined ? undefined : Number(options.maxFiles),
                 onStep: (s) => say(`│ ${s.label}`),
                 log: say,
             });
@@ -118,10 +120,10 @@ const reviewSub = new Command('review')
                     // The job summary is a nicety
                 }
             }
-            const failOn = parseSeverity(options.failOn);
-            if (tripsSeverityGate(result.findings, failOn)) {
-                say(chalk.red(`Failing: found confirmed issues at or above "${failOn}".`));
-                process.exitCode = 1;
+            const failure = reviewGateFailure(result.findings, failOn, result.coverage);
+            if (failure) {
+                say(chalk.red(failure.message));
+                process.exitCode = failure.code;
             }
         } catch (error) {
             logger.error(`Pull request review failed: ${(error as Error).message}`);

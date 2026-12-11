@@ -10,7 +10,7 @@ export type ReviewScope =
 export interface ChangeSet {
     root: string;
     scope: ReviewScope;
-    /** Changed files (added, copied, modified, renamed), relative to the repo root */
+    /** Changed files (added, modified, deleted), relative to the repo root */
     files: string[];
     /** Unified diff of those files, used as review focus for the model */
     patch: string;
@@ -59,18 +59,42 @@ export function resolveScope(root: string, opts: { staged?: boolean; base?: stri
     return staged ? { kind: 'staged' } : { kind: 'working' };
 }
 
-export function changedFiles(root: string, scope: ReviewScope): string[] {
-    return git(root, ['diff', ...diffArgs(scope), '--name-only', '--no-renames', '--diff-filter=AM', '-z'])
-        .split('\0')
-        .filter(Boolean);
+interface ChangedPath {
+    file: string;
+    deleted: boolean;
+    /** Index blob for staged content, or the preimage for a deletion. */
+    blob?: string;
+    regular: boolean;
 }
 
-export function collectChanges(root: string, scope: ReviewScope, files: string[]): ChangeSet {
-    // Literal paths prevent filenames containing glob characters from widening the patch.
-    // Treat renames as adds here so an excluded source path cannot enter the diff.
-    const patch = files.length
-        ? git(root, ['--literal-pathspecs', 'diff', ...diffArgs(scope), '--no-renames', '--diff-filter=AM', '--unified=3', '--no-color', '--no-ext-diff', '--no-textconv', '--', ...files])
+export function changedPaths(root: string, scope: ReviewScope): ChangedPath[] {
+    // Raw -z records preserve spaces and tabs. Disable rename detection so each
+    // side is checked independently against the repository's privacy filters.
+    const records = git(root, ['diff', ...diffArgs(scope), '--raw', '--no-abbrev', '--no-renames', '--diff-filter=AMD', '-z']).split('\0');
+    const paths: ChangedPath[] = [];
+    for (let i = 0; i + 1 < records.length; i += 2) {
+        const [before, after, oldId, newId, status] = records[i].slice(1).split(' ');
+        const deleted = status === 'D';
+        const regular = (deleted ? before : after).startsWith('100');
+        const blob = deleted ? oldId : scope.kind === 'staged' ? newId : undefined;
+        paths.push({ file: records[i + 1], deleted, regular, blob });
+    }
+    return paths;
+}
+
+export function readTextBlob(root: string, id: string, maxBytes: number): string | undefined {
+    if (Number(git(root, ['cat-file', '-s', id])) > maxBytes) return undefined;
+    const text = git(root, ['cat-file', 'blob', id]);
+    return text.includes('\0') ? undefined : text;
+}
+
+export function collectChanges(root: string, scope: ReviewScope, files: string[], deleted = new Set<string>()): ChangeSet {
+    // Literal pathspecs still match descendants. Split deletions from additions
+    // so replacing a file with a directory cannot pull in excluded children.
+    const diff = (paths: string[], filter: string) => paths.length
+        ? git(root, ['--literal-pathspecs', 'diff', ...diffArgs(scope), '--no-renames', `--diff-filter=${filter}`, '--unified=3', '--no-color', '--no-ext-diff', '--no-textconv', '--', ...paths])
         : '';
+    const patch = diff(files.filter(f => !deleted.has(f)), 'AM') + diff(files.filter(f => deleted.has(f)), 'D');
     return { root, scope, files, patch, changedLines: parseChangedLines(patch) };
 }
 

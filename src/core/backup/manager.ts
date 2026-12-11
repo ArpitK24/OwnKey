@@ -1,4 +1,5 @@
-import { mkdir, copyFile, readdir, rm, readFile, writeFile } from 'fs/promises';
+import { createHash } from 'crypto';
+import { lstat, mkdir, copyFile, readdir, rm, readFile, writeFile } from 'fs/promises';
 import { join, dirname, relative, resolve } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
@@ -13,12 +14,15 @@ export interface BackupMetadata {
     root?: string;
     /** Paths relative to `root` that did not exist before the apply; undo deletes them */
     created?: string[];
+    /** SHA-256 of the content apply intended to write, keyed by relative path. */
+    appliedHashes?: Record<string, string>;
 }
 
 export interface BackupInfo {
     id: string;
     timestamp: Date;
     fileCount: number;
+    cleanupPending: boolean;
     reason: string;
 }
 
@@ -35,7 +39,8 @@ export class BackupManager {
     async createBackup(
         files: string[],
         reason: string = 'apply',
-        root: string = process.cwd()
+        root: string = process.cwd(),
+        planned?: ReadonlyMap<string, string>
     ): Promise<string> {
         const backupId = this.generateBackupId();
         const backupPath = join(this.backupDir, backupId);
@@ -61,6 +66,9 @@ export class BackupManager {
             timestamp: new Date(),
             files: copiedFiles,
             created: createdFiles,
+            appliedHashes: planned && Object.fromEntries(Array.from(planned, ([path, content]) => [
+                relative(root, path), createHash('sha256').update(content).digest('hex'),
+            ])),
             reason,
             root,
         };
@@ -72,7 +80,7 @@ export class BackupManager {
     /**
      * List all available backups
      */
-    async listBackups(): Promise<BackupInfo[]> {
+    async listBackups(pendingOnly = false): Promise<BackupInfo[]> {
         if (!existsSync(this.backupDir)) {
             return [];
         }
@@ -81,11 +89,14 @@ export class BackupManager {
         const backups: BackupInfo[] = [];
 
         for (const entry of entries) {
+            const complete = this.rollbackComplete(entry);
+            if (pendingOnly && complete) continue;
             const metadataPath = join(this.backupDir, entry, 'metadata.json');
             if (existsSync(metadataPath)) {
                 const metadata = JSON.parse(await readFile(metadataPath, 'utf-8')) as BackupMetadata;
                 backups.push({
                     id: metadata.id,
+                    cleanupPending: !complete && this.filesRestored(metadata.id),
                     timestamp: new Date(metadata.timestamp),
                     fileCount: metadata.files.length + (metadata.created?.length ?? 0),
                     reason: metadata.reason,
@@ -110,33 +121,91 @@ export class BackupManager {
         return metadata;
     }
 
+    // The legacy "restored" marker proves only that the file phase finished.
+    // Treat it as cleanup pending until both stores have been reconciled.
+    filesRestored(id: string): boolean {
+        return existsSync(join(this.backupDir, id, 'restored'));
+    }
+
+    rollbackComplete(id: string): boolean {
+        return existsSync(join(this.backupDir, id, 'rollback-complete'));
+    }
+
+    async requireDatabaseCleanup(id: string): Promise<void> {
+        await writeFile(join(this.backupDir, id, 'database-pending'), '');
+    }
+
+    needsDatabaseCleanup(id: string): boolean {
+        return existsSync(join(this.backupDir, id, 'database-pending')) && !this.rollbackComplete(id);
+    }
+
+    async completeRollback(id: string): Promise<void> {
+        await writeFile(join(this.backupDir, id, 'rollback-complete'), new Date().toISOString());
+    }
+
     /**
      * Restore files from a backup
      */
-    async restore(backupId: string, files?: string[]): Promise<void> {
+    async restore(backupId: string, files?: string[], mode: boolean | 'verification' = false): Promise<void> {
         const metadata = await this.getBackupMetadata(backupId);
         if (!metadata) {
             throw new Error(`Backup not found: ${backupId}`);
         }
 
         const backupPath = join(this.backupDir, backupId);
+        if (!files && this.filesRestored(backupId)) return;
         const root = metadata.root || process.cwd();
         // v1.0.0 backups stored files at the top level; v1.0.1+ under files/
         const storeDir = existsSync(join(backupPath, 'files')) ? join(backupPath, 'files') : backupPath;
 
+        // Check the whole backup before changing anything, including files undo removes.
+        const created = files ? [] : metadata.created ?? [];
+        const unchanged = new Set<string>();
+        if (mode !== true) {
+            for (const file of [...(files ?? metadata.files), ...created]) {
+                const expected = metadata.appliedHashes?.[file];
+                if (!expected) throw new Error(`Cannot verify older backup for ${file}. Check your changes before using --force.`);
+                const path = join(root, file);
+                const stat = await lstat(path).catch((error) => {
+                    if (error.code !== 'ENOENT') throw error;
+                    return null;
+                });
+                if (!stat && created.includes(file)) continue;
+                if (mode === 'verification' && !stat) continue;
+                const current = stat?.isFile() ? await readFile(path) : undefined;
+                if (current && !created.includes(file) && current.equals(await readFile(join(storeDir, file)))) {
+                    // A previous attempt may have restored this path before being interrupted.
+                    unchanged.add(file);
+                    continue;
+                }
+                if (!current || createHash('sha256').update(current).digest('hex') !== expected) {
+                    if (mode === 'verification' && current) {
+                        // A formatter or a concurrent edit may have changed this file.
+                        // Preserve those bytes before automatically reverting the failed apply.
+                        const recovery = join(backupPath, 'verification', file);
+                        await mkdir(dirname(recovery), { recursive: true });
+                        await writeFile(recovery, current, { flag: 'wx', mode: 0o600 });
+                        continue;
+                    }
+                    throw new Error(`Changed since apply: ${file}. Save your edits before undoing this backup.`);
+                }
+            }
+        }
+
         for (const file of files || metadata.files) {
+            if (unchanged.has(file)) continue;
             const sourcePath = join(storeDir, file);
             const targetPath = join(root, file);
-            if (existsSync(sourcePath)) {
-                await mkdir(dirname(targetPath), { recursive: true });
-                await copyFile(sourcePath, targetPath);
-            }
+            await mkdir(dirname(targetPath), { recursive: true });
+            await copyFile(sourcePath, targetPath);
         }
 
         if (!files) {
             for (const file of metadata.created || []) {
                 await rm(join(root, file), { force: true });
             }
+            // On retry, never touch files edited after this point.
+            await writeFile(join(backupPath, 'restored'), new Date().toISOString());
         }
     }
 
@@ -160,7 +229,7 @@ export class BackupManager {
             return 0;
         }
 
-        const toDelete = backups.slice(keep);
+        const toDelete = backups.slice(keep).filter(backup => !backup.cleanupPending);
         for (const backup of toDelete) {
             await this.deleteBackup(backup.id);
         }
