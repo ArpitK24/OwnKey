@@ -95,6 +95,8 @@ describe('ownkey review', () => {
         expect(r.code).toBe(0);
         const report = JSON.parse(r.stdout);
         expect(report.scope).toBe('uncommitted changes');
+        const saved = JSON.parse(readFileSync(join(home, '.ownkey', 'storage', 'suggestions.json'), 'utf8'));
+        expect(saved.find((s: any) => s.id === report.findings[0].id)).not.toHaveProperty('receipt');
         expect(report.findings[0].receipt).toMatchObject({ source: 'working', revision: null, reason: null, method: 'second-pass' });
         expect(report.findings).toHaveLength(1);
         expect(report.findings[0]).toMatchObject({ filePath: 'src/total.js', severity: 'high', line: 3 });

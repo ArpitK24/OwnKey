@@ -97,7 +97,9 @@ export const reviewCommand = new Command('review')
                 s.verification !== 'rejected' && (!typeFilter || s.type === typeFilter) && meetsSeverity(s.severity, minSeverity)
             );
 
-            const stored = await persistSuggestions(root, basename(root), kept, `review ${scopeLabel}`);
+            // Receipts are specific to this run. Pending suggestions can span several commits.
+            const pending = kept.map(({ receipt: _receipt, ...suggestion }) => suggestion);
+            const stored = await persistSuggestions(root, basename(root), pending, `review ${scopeLabel}`);
             const findings = sortFindings(
                 kept.map((s, i) => ({
                     ...s,
