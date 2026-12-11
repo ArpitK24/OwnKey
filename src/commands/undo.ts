@@ -86,7 +86,7 @@ async function listRecentApplies(backupManager: BackupManager): Promise<void> {
     for (const backup of backups.slice(0, 10)) {
         const timeAgo = getTimeAgo(backup.timestamp);
         console.log(
-            `  ${chalk.cyan(backup.id)} - ${chalk.gray(timeAgo)} - ${backup.fileCount} file(s)`
+            `  ${chalk.cyan(backup.id)} - ${chalk.gray(timeAgo)} - ${backup.fileCount} file(s)${backup.cleanupPending ? " (cleanup pending)" : ""}`
         );
     }
 
@@ -105,6 +105,14 @@ async function undoBackup(backupManager: BackupManager, backupId: string): Promi
     if (!metadata) {
         logger.error(`Backup not found: ${backupId}. See: ownkey undo --list`);
         process.exitCode = 1;
+        return;
+    }
+
+    if (backupManager.filesRestored(backupId)) {
+        if (await confirmOrYes('Files already restored. Retry cleanup only?')) {
+            await rollbackBackup(backupId, backupManager);
+            logger.success('Rollback cleanup completed. Files unchanged.');
+        }
         return;
     }
 
@@ -154,7 +162,7 @@ async function undoAllToday(backupManager: BackupManager): Promise<void> {
 
     console.log(chalk.bold(`\n🔄 Found ${todayBackups.length} apply(ies) from today:\n`));
     for (const backup of todayBackups) {
-        console.log(`  ${chalk.cyan(backup.id)} - ${backup.fileCount} file(s)`);
+        console.log(`  ${chalk.cyan(backup.id)} - ${backup.fileCount} file(s)${backup.cleanupPending ? " (cleanup pending)" : ""}`);
     }
 
     const confirm = await confirmOrYes(`Undo all ${todayBackups.length} apply(ies)?`);
@@ -187,7 +195,7 @@ async function interactiveUndo(backupManager: BackupManager): Promise<void> {
     console.log(chalk.bold('\n📋 Select backup to restore:\n'));
 
     const choices = backups.slice(0, 10).map((backup) => ({
-        name: `${backup.id} - ${getTimeAgo(backup.timestamp)} - ${backup.fileCount} file(s)`,
+        name: `${backup.id} - ${getTimeAgo(backup.timestamp)} - ${backup.fileCount} file(s)${backup.cleanupPending ? " (cleanup pending)" : ""}`,
         value: backup.id,
     }));
 

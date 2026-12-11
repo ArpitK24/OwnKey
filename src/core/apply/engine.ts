@@ -187,6 +187,8 @@ export class ApplyEngine {
                     logger.warn('Write failed, restoring backup...');
                     // A partial write cannot match the planned hashes.
                     await this.backupManager.restore(backupId, undefined, true);
+                    // The failed write never reached the apply bookkeeping step.
+                    await this.backupManager.completeRollback(backupId);
                 }
                 return fail(`Write failed: ${(error as Error).message}`, warnings);
             }
@@ -264,6 +266,7 @@ export class ApplyEngine {
     private async recordApply(dbSuggestionId: string, filesModified: string[], backupId?: string): Promise<void> {
         const sql = dbClient.getClient();
         if (!sql) return;
+        if (backupId) await this.backupManager.requireDatabaseCleanup(backupId);
         await sql`
             INSERT INTO applies (id, suggestion_id, files_modified, backup_id, applied_at, status)
             VALUES (gen_random_uuid(), ${dbSuggestionId}, ${JSON.stringify(filesModified)}::jsonb, ${backupId || null}, NOW(), 'success')

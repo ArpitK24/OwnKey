@@ -412,6 +412,8 @@ Exit codes: `0` success, `1` the `--fail-on` gate tripped, `2` the review could 
 
 #### `ownkey undo [backup-id]`
 
+If bookkeeping fails after files are restored, undo exits with an error. Run `ownkey undo --list` to find backups marked **cleanup pending**. Retry with `ownkey undo <backup-id>` to finish cleanup without rewriting files. Older backups marked restored may appear once for reconciliation.
+
 | Option | Description |
 |---|---|
 | `--last` | Undo the most recent apply. |

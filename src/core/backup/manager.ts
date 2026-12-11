@@ -22,6 +22,7 @@ export interface BackupInfo {
     id: string;
     timestamp: Date;
     fileCount: number;
+    cleanupPending: boolean;
     reason: string;
 }
 
@@ -88,12 +89,14 @@ export class BackupManager {
         const backups: BackupInfo[] = [];
 
         for (const entry of entries) {
-            if (pendingOnly && existsSync(join(this.backupDir, entry, 'restored'))) continue;
+            const complete = this.rollbackComplete(entry);
+            if (pendingOnly && complete) continue;
             const metadataPath = join(this.backupDir, entry, 'metadata.json');
             if (existsSync(metadataPath)) {
                 const metadata = JSON.parse(await readFile(metadataPath, 'utf-8')) as BackupMetadata;
                 backups.push({
                     id: metadata.id,
+                    cleanupPending: !complete && this.filesRestored(metadata.id),
                     timestamp: new Date(metadata.timestamp),
                     fileCount: metadata.files.length + (metadata.created?.length ?? 0),
                     reason: metadata.reason,
@@ -118,6 +121,28 @@ export class BackupManager {
         return metadata;
     }
 
+    // The legacy "restored" marker proves only that the file phase finished.
+    // Treat it as cleanup pending until both stores have been reconciled.
+    filesRestored(id: string): boolean {
+        return existsSync(join(this.backupDir, id, 'restored'));
+    }
+
+    rollbackComplete(id: string): boolean {
+        return existsSync(join(this.backupDir, id, 'rollback-complete'));
+    }
+
+    async requireDatabaseCleanup(id: string): Promise<void> {
+        await writeFile(join(this.backupDir, id, 'database-pending'), '');
+    }
+
+    needsDatabaseCleanup(id: string): boolean {
+        return existsSync(join(this.backupDir, id, 'database-pending')) && !this.rollbackComplete(id);
+    }
+
+    async completeRollback(id: string): Promise<void> {
+        await writeFile(join(this.backupDir, id, 'rollback-complete'), new Date().toISOString());
+    }
+
     /**
      * Restore files from a backup
      */
@@ -128,6 +153,7 @@ export class BackupManager {
         }
 
         const backupPath = join(this.backupDir, backupId);
+        if (!files && this.filesRestored(backupId)) return;
         const root = metadata.root || process.cwd();
         // v1.0.0 backups stored files at the top level; v1.0.1+ under files/
         const storeDir = existsSync(join(backupPath, 'files')) ? join(backupPath, 'files') : backupPath;
@@ -178,7 +204,7 @@ export class BackupManager {
             for (const file of metadata.created || []) {
                 await rm(join(root, file), { force: true });
             }
-            // Keep historical backups available by ID, but never replay them in batch undo.
+            // On retry, never touch files edited after this point.
             await writeFile(join(backupPath, 'restored'), new Date().toISOString());
         }
     }
@@ -203,7 +229,7 @@ export class BackupManager {
             return 0;
         }
 
-        const toDelete = backups.slice(keep);
+        const toDelete = backups.slice(keep).filter(backup => !backup.cleanupPending);
         for (const backup of toDelete) {
             await this.deleteBackup(backup.id);
         }
