@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { ownkey, makeHome } from '../helpers/cli';
 import { startMockOllama } from '../helpers/mock-ollama';
@@ -57,6 +57,36 @@ describe('ownkey review', () => {
         expect(r.code).toBe(0);
         expect(r.out).toContain('Nothing to review');
         expect(mock.state.requests.length).toBe(0);
+    });
+
+    it('reviews deletion-only patches and missing staged files without exposing excluded blobs', async () => {
+        const file = join(repo, 'src', 'untouched.js');
+        const review = async () => {
+            const start = mock.state.requests.length;
+            const result = await ownkey(['review', '--staged', '--quick', '--format', 'json'], { home, cwd: repo });
+            expect(result.code, result.out).toBe(0);
+            return { coverage: JSON.parse(result.stdout).coverage, prompt: JSON.stringify(mock.state.requests.slice(start)) };
+        };
+        try {
+            git(repo, 'rm', 'src/untouched.js');
+            const deletion = await review();
+            expect(deletion.coverage).toMatchObject({ changed: 1, selected: 1 });
+            expect(deletion.prompt).toContain('deleted file mode');
+            expect(deletion.prompt).toContain('-export const x = 1;');
+
+            writeFileSync(file, 'export const stagedOnly = 42;\n');
+            writeFileSync(join(repo, 'src', 'binary.js'), 'HIDDEN_BINARY\0');
+            writeFileSync(join(repo, 'src', '.env'), 'HIDDEN_ENV');
+            git(repo, 'add', '-f', 'src');
+            unlinkSync(file);
+            const staged = await review();
+            expect(staged.coverage).toMatchObject({ changed: 3, selected: 1, excluded: 2 });
+            expect(staged.prompt).toContain('export const stagedOnly = 42');
+            expect(staged.prompt).not.toContain('HIDDEN_');
+        } finally {
+            git(repo, 'reset', '--hard', 'HEAD');
+            mock.state.requests = [];
+        }
     });
 
     it('reviews uncommitted changes and keeps findings to changed files', async () => {

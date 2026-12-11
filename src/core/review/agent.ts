@@ -98,7 +98,8 @@ export class RepoTools {
         private root: string,
         private scope: ReviewScope,
         allowedFiles: Iterable<string>,
-        private changed: Set<string>
+        private changed: Set<string>,
+        private snapshots: ReadonlyMap<string, string> = new Map()
     ) {
         this.allowed = [...allowedFiles].map((f) => f.replace(/\\/g, '/')).sort();
     }
@@ -113,7 +114,7 @@ export class RepoTools {
 
     private content(file: string): string {
         // Changed files are read as the version under review (e.g. the staged copy)
-        if (this.changed.has(file)) return readForReview(this.root, this.scope, file);
+        if (this.changed.has(file)) return this.snapshots.get(file) ?? readForReview(this.root, this.scope, file);
         return readFileSync(join(this.root, file), 'utf-8');
     }
 

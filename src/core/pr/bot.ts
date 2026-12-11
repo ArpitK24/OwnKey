@@ -438,7 +438,7 @@ export async function handleConversation(o: ConversationOptions): Promise<Conver
             const config = loadRepoConfig(o.root);
             const target = await prepareReview(o.root, fullScope, config.reviews.maxFiles ?? 25, config.reviews.pathFilters);
             const changes = target.changes;
-            const tools = new RepoTools(o.root, fullScope, target.metadata.keys(), new Set(changes.files));
+            const tools = new RepoTools(o.root, fullScope, target.metadata.keys(), new Set(changes.files), target.snapshots);
 
             const parts: string[] = [`Pull request #${pr}: ${pull.title}`];
             if (pull.body?.trim()) parts.push(`Description:\n${pull.body.trim().slice(0, 3000)}`);

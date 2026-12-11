@@ -38,6 +38,11 @@ export class FileScanner {
         }
     }
 
+    /** Apply the same path rules to blobs unavailable in the working tree. */
+    allowsBlob(file: string): boolean {
+        return !this.ig.ignores(file) && !BINARY_EXTENSIONS.includes(extname(file).toLowerCase());
+    }
+
     async scan(): Promise<ScanResult> {
         await this.initialize();
 

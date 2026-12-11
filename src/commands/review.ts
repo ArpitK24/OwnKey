@@ -108,7 +108,7 @@ export const reviewCommand = new Command('review')
 
             const readLines = (file: string) => {
                 try {
-                    return readForReview(root, scope, file).split('\n');
+                    return (target.snapshots.get(file) ?? readForReview(root, scope, file)).split('\n');
                 } catch {
                     return undefined;
                 }
