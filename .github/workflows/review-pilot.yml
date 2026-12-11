@@ -1,0 +1,45 @@
+name: Review pilot
+on:
+  push:
+    branches: [benchmark/review-pilot-02]
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        reviewer: [ownkey, coderabbit, nim]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: matrix.reviewer != 'coderabbit'
+        run: npm ci && npm run build
+      - if: matrix.reviewer != 'coderabbit'
+        run: python3 benchmarks/pilot/run.py prepare
+      - if: matrix.reviewer == 'nim'
+        run: python3 benchmarks/pilot/run.py nim
+        env:
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY || secrets.NVIDIA_API_KEY || secrets.NIM_API_KEY }}
+      - if: matrix.reviewer == 'ownkey'
+        run: python3 benchmarks/pilot/run.py ownkey
+        env:
+          OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+      - if: matrix.reviewer == 'coderabbit'
+        run: |
+          if [ -z "$CODERABBIT_API_KEY" ]; then exit 1; fi
+          curl --silent --show-error --max-time 30 --fail -o /dev/null -w 'CodeRabbit identity HTTP %{http_code}\n' -H "x-coderabbitai-api-key: $CODERABBIT_API_KEY" https://api.coderabbit.ai/v1/me
+        env:
+          CODERABBIT_API_KEY: ${{ secrets.CODERABBIT_API_KEY }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilot-${{ matrix.reviewer }}
+          path: results/*.json
+          retention-days: 3
