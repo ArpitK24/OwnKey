@@ -345,4 +345,34 @@ describe('ownkey pr', () => {
         expect(prompt).not.toContain('### src/orders.js');
         expect((await ownkey(args, opts)).stderr).toContain('already reviewed');
     });
+
+    it('prioritizes live changes and blocks capped gates on both CLIs, including reruns', async () => {
+        git(repo, 'rm', 'src/old.js');
+        writeFileSync(join(repo, 'src', 'z-live.js'), 'export const live = 0;\n');
+        git(repo, 'add', 'src');
+        git(repo, 'commit', '-qm', 'delete old and add live');
+        gh.state.pull.head.sha = git(repo, 'rev-parse', 'HEAD');
+        const config = join(repo, '.ownkey.yml');
+        writeFileSync(config, 'reviews:\n  path_filters: ["src/old.js", "src/z-live.js"]\n');
+        try {
+            for (const args of [['pr', 'review', '--pr', '7', '--repo', 'o/r'], ['review', '--base', 'main', '--format', 'json']]) {
+                const run = (limit: string) => ownkey([...args, '--max-files', limit, '--fail-on', 'high'], { home, cwd: repo, env });
+                model.state.findings = [];
+                for (let i = 0; i < 2; i++) {
+                    const start = model.state.prompts.length;
+                    const capped = await run('1');
+                    expect(capped.code, capped.out).toBe(3);
+                    expect(capped.stderr).toContain('--max-files 2');
+                    const prompt = model.state.prompts.slice(start).find(p => p.includes('Changes Under Review'))!;
+                    expect(prompt).toContain('### src/z-live.js');
+                    expect(prompt).not.toContain('### src/old.js');
+                }
+                expect((await run('2')).code).toBe(0);
+                model.state.findings = [{ ...FINDINGS[0], filePath: 'src/z-live.js', line: 1, diff: '' }];
+                expect((await run('1')).code).toBe(1);
+            }
+        } finally {
+            unlinkSync(config);
+        }
+    });
 });

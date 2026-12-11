@@ -14,6 +14,17 @@ export function tripsSeverityGate(findings: Finding[], threshold: Severity | und
     );
 }
 
+export function reviewGateFailure(findings: Finding[], threshold?: Severity, coverage?: ReviewCoverage) {
+    if (!threshold) return;
+    if (tripsSeverityGate(findings, threshold)) {
+        return { code: 1, message: `Failing: found confirmed issues at or above "${threshold}".` };
+    }
+    if (coverage && coverage.overLimit > 0) {
+        return { code: 3, message: `Incomplete review: ${coverage.overLimit} eligible file(s) over the limit. Rerun with --max-files ${coverage.selected + coverage.overLimit} or higher.` };
+    }
+    return undefined;
+}
+
 const SEVERITY_ORDER: Severity[] = ['critical', 'high', 'medium', 'low', 'info'];
 
 /**

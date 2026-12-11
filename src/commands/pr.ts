@@ -8,7 +8,7 @@ import { AIProviderFactory } from '../ai/factory.js';
 import { configManager } from '../config/manager.js';
 import { parseSeverity } from '../utils/severity.js';
 import { gitRoot } from '../core/review/git.js';
-import { toSarif, tripsSeverityGate } from '../core/review/report.js';
+import { toSarif, reviewGateFailure } from '../core/review/report.js';
 import { GitHubClient } from '../core/pr/github.js';
 import { handleConversation, reviewPull } from '../core/pr/bot.js';
 
@@ -88,7 +88,7 @@ const reviewSub = new Command('review')
                 doubleCheck: options.quick ? false : options.doubleCheck,
                 maxSteps: Math.max(0, parseInt(options.maxSteps, 10) || 0),
                 minSeverity: parseSeverity(options.severity),
-                maxFiles: options.maxFiles ? parseInt(options.maxFiles, 10) : undefined,
+                maxFiles: options.maxFiles === undefined ? undefined : Number(options.maxFiles),
                 onStep: (s) => say(`│ ${s.label}`),
                 log: say,
             });
@@ -120,9 +120,10 @@ const reviewSub = new Command('review')
                     // The job summary is a nicety
                 }
             }
-            if (tripsSeverityGate(result.findings, failOn)) {
-                say(chalk.red(`Failing: found confirmed issues at or above "${failOn}".`));
-                process.exitCode = 1;
+            const failure = reviewGateFailure(result.findings, failOn, result.coverage);
+            if (failure) {
+                say(chalk.red(failure.message));
+                process.exitCode = failure.code;
             }
         } catch (error) {
             logger.error(`Pull request review failed: ${(error as Error).message}`);

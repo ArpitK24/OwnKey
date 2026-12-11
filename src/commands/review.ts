@@ -15,7 +15,7 @@ import { persistSuggestions } from '../core/persist.js';
 import { describeScope, gitRoot, resolveScope } from '../core/review/git.js';
 import { analyzeChanges, prepareReview, reviewCoverage, type ReviewCoverage } from '../core/review/run.js';
 import { loadRepoConfig } from '../config/repo-config.js';
-import { Finding, anchorLine, sortFindings, toMarkdown, toSarif, tripsSeverityGate, coverageMessage } from '../core/review/report.js';
+import { Finding, anchorLine, sortFindings, toMarkdown, toSarif, reviewGateFailure, coverageMessage } from '../core/review/report.js';
 
 const FORMATS = ['text', 'markdown', 'json', 'sarif'] as const;
 type Format = (typeof FORMATS)[number];
@@ -61,7 +61,7 @@ export const reviewCommand = new Command('review')
             const minSeverity = parseSeverity(options.severity) ?? repoConfig.reviews.severity;
             const scope = resolveScope(root, { staged: options.staged, base: options.base });
             const scopeLabel = describeScope(scope);
-            const maxFiles = parseInt(options.maxFiles ?? '', 10) || repoConfig.reviews.maxFiles || 25;
+            const maxFiles = options.maxFiles === undefined ? repoConfig.reviews.maxFiles ?? 25 : Number(options.maxFiles);
             const target = await prepareReview(root, scope, maxFiles, repoConfig.reviews.pathFilters);
             const { changes, selected } = target;
             const coverage = reviewCoverage(target);
@@ -132,9 +132,10 @@ export const reviewCommand = new Command('review')
             await emit(findings, format, options.output, scopeLabel, modelLabel, coverage);
             await writeExtras(findings, options, scopeLabel, modelLabel, coverage);
 
-            if (tripsSeverityGate(findings, failOn)) {
-                say(chalk.red(`\n  Failing: found confirmed issues at or above "${failOn}".\n`));
-                process.exitCode = 1;
+            const failure = reviewGateFailure(findings, failOn, coverage);
+            if (failure) {
+                say(chalk.red(failure.message));
+                process.exitCode = failure.code;
             }
         } catch (error) {
             logger.error(`Review failed: ${(error as Error).message}`);

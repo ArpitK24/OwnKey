@@ -95,7 +95,7 @@ This prints the summary comment and every inline comment exactly as they would b
 | `model` | provider default | Any model your key can access. |
 | `endpoint` | | Ollama URL (`https://ollama.com` for Ollama Cloud) or an OpenAI-compatible base URL. |
 | `severity` | `.ownkey.yml`, else `low` | Minimum severity to report. |
-| `fail-on` | | Fail the job when a confirmed finding is at or above this severity. Gated runs review the full PR up to the file limit, including on reruns. This can increase model usage. |
+| `fail-on` | | Fail the job when a confirmed finding is at or above this severity. Gated runs review the full PR up to the file limit, including on reruns. If eligible files remain over the limit, the check cannot pass. This can increase model usage. |
 | `max-files` | `.ownkey.yml`, else `25` | Maximum changed files to review per run. |
 | `max-steps` | `6` | Tool rounds the reviewer may use to investigate. |
 | `comment` | `true` | Post on the pull request. With `false`, results go only to the job summary and SARIF. |
@@ -369,7 +369,7 @@ Outside an interactive terminal (pipes, scripts, CI), or with `OWNKEY_NO_UI=1` s
 | `--fail-on <level>` | Exit with code 1 when a confirmed finding is at or above this severity. |
 | `--max-files <n>` | Maximum changed files to review. Default `25`. |
 
-Exit codes: `0` success, `1` the `--fail-on` gate tripped, `2` the review could not run.
+Exit codes: `0` success, `1` the `--fail-on` gate tripped, `2` the review could not run, `3` a gated review exceeded the file limit. Added and modified files take priority over deletions. Increase `--max-files` to cover the remaining files. Intentionally excluded paths do not count against the gate.
 
 #### `ownkey bench`
 
