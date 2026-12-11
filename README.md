@@ -56,9 +56,7 @@ permissions:
 jobs:
   review:
     # Comments on issues (not pull requests) need nothing from OwnKey
-    if: >-
-      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,6 +65,7 @@ jobs:
       - uses: ArpitK24/OwnKey@v1
         with:
           provider: anthropic
+          fail-on: ${{ vars.OWNKEY_FAIL_ON }}
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
@@ -104,7 +103,9 @@ This prints the summary comment and every inline comment exactly as they would b
 | `base` | `HEAD~1` | For `push` events only: the ref to review against. |
 | `version` | `latest` | OwnKey version from npm. |
 
-The example skips fork pull requests because [GitHub withholds repository secrets by default](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories). A skipped review produces no findings, review summary or SARIF file. To review a fork locally, check out the PR and run `ownkey review --base origin/main` with your configured provider. Keep untrusted PR code away from privileged workflow credentials.
+Leave the repository variable `OWNKEY_FAIL_ON` unset for optional reviews, or set it to `high` to require the severity gate. Keep the job enabled for fork PRs. [GitHub withholds repository secrets by default](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories). When the provider key is unavailable on a fork, the action skips an optional review with a notice and fails a configured gate. Neither case produces a review or SARIF file. A job skipped by a workflow condition can satisfy a required check without evaluating the gate.
+
+To review a fork locally, check out the PR and run `ownkey review --base origin/main` with your configured provider. Keep untrusted PR code away from privileged workflow credentials.
 
 ### .ownkey.yml
 
