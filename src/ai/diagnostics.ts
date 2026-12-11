@@ -1,3 +1,4 @@
+import { EndpointError, providerFetch, validateEndpoint } from './transport.js';
 import { configManager } from '../config/manager.js';
 import { AI_PROVIDERS, type AIProvider } from '../types/index.js';
 import { ollamaHeaders } from './ollama.js';
@@ -31,7 +32,7 @@ export async function probe(provider: AIProvider, model: string, key: string, en
             break;
     }
     try {
-        const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(8000) });
+        const response = await providerFetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(8000) });
         if (!response.ok) {
             await response.body?.cancel();
             const code = response.status;
@@ -52,7 +53,8 @@ export async function probe(provider: AIProvider, model: string, key: string, en
         return provider === 'ollama'
             ? { status: 'fail', message: 'Model unavailable. Check the model name or run ollama pull <model>.' }
             : { status: 'warn', message: 'Model absent from the first page. Check the model name or alias.' };
-    } catch {
+    } catch (error) {
+        if (error instanceof EndpointError) return { status: 'fail', message: error.message };
         return { status: 'fail', message: 'Could not read model list. Check connectivity, endpoint and service.' };
     }
 }
@@ -67,11 +69,13 @@ export async function diagnoseProvider(offline: boolean): Promise<Check> {
         const settings = config.providers[name];
         const model = settings?.model || AIProviderFactory.getRecommendedModel(name);
         const endpoint = name === 'ollama' || name === 'openai' ? config.providers[name]?.endpoint : undefined;
-        if (endpoint && !['http:', 'https:'].includes(new URL(endpoint).protocol)) throw new Error();
+        if (name === 'ollama') validateEndpoint(endpoint || 'http://localhost:11434', !!ollamaHeaders().Authorization);
+        if (name === 'openai' && endpoint) validateEndpoint(endpoint, true);
         const check: Check = offline ? { status: 'skipped', message: 'Configured locally. Connectivity skipped offline.' }
             : await probe(name, model, key ?? '', endpoint);
         return { ...check, message: name + ' · ' + check.message };
-    } catch {
+    } catch (error) {
+        if (error instanceof EndpointError) return { status: 'fail', message: error.message };
         return { status: 'fail', message: 'Check provider settings and credentials with ownkey config.' };
     }
 }

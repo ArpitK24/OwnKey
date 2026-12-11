@@ -43,3 +43,23 @@ describe('provider metadata probes', () => {
         expect(check.message).not.toContain('secret');
     });
 });
+
+import { OpenAIProvider } from '../../src/ai/openai';
+import { OllamaProvider } from '../../src/ai/ollama';
+
+it('blocks credentials before the first HTTP request in Doctor and reviews', async () => {
+    vi.stubEnv('OLLAMA_API_KEY', 'sample');
+    const request = vi.fn();
+    vi.stubGlobal('fetch', request);
+    const url = 'http://example.test';
+    for (const name of ['openai', 'ollama'] as const) {
+        expect(await probe(name, 'model', 'sample', url)).toMatchObject({ status: 'fail', message: expect.stringContaining('HTTPS') });
+    }
+    for (const provider of [new OpenAIProvider('sample', 'model', url), new OllamaProvider(undefined, 'model', url)]) {
+        expect(await provider.testConnection()).toBe(false);
+        await expect(provider.chat('system', [{ role: 'user', content: 'test' }])).rejects.toThrow(/HTTPS/);
+    }
+    expect(await OllamaProvider.getAvailableModels(url)).toEqual([]);
+    expect(await OllamaProvider.isOllamaRunning(url)).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+});

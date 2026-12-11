@@ -119,3 +119,11 @@ describe('ownkey doctor', () => {
         }
     });
 });
+
+it('flags an authenticated HTTP endpoint even offline and never prints the token', async () => {
+    const { home, cwd } = fixture();
+    const result = await ownkey(['doctor', '--offline'], { home, cwd, env: { OLLAMA_API_KEY: 'private-test-key' } });
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('HTTPS');
+    expect(result.out).not.toContain('private-test-key');
+});

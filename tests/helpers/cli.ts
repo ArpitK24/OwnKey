@@ -31,6 +31,7 @@ export function ownkey(
                 HOME: opts.home,
                 USERPROFILE: opts.home,
                 OWNKEY_NO_KEYCHAIN: '1',
+                OLLAMA_API_KEY: '', // Never pass a developer's cloud token to a local mock.
                 FORCE_COLOR: '0',
                 NO_COLOR: '1',
                 ...opts.env,
