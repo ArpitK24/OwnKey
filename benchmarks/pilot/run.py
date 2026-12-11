@@ -1,0 +1,91 @@
+"""Run from the OwnKey root. Never install or execute benchmark projects."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+root = Path.cwd()
+tmp = Path(os.environ['RUNNER_TEMP'])
+cases = json.loads(Path(__file__).with_name('cases.json').read_text())
+mode = sys.argv[1]
+
+
+def prepare(case, folder):
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=folder, text=True).strip()
+    folder.mkdir()
+    mirror = 'https://github.com/review-bench/' + case['nwo'].replace('/', '_') + '.git'
+    base, head = case['base'], case['head']
+    git('init', '-q')
+    git('remote', 'add', 'origin', mirror)
+    git('fetch', '--quiet', '--no-tags', '--depth=30', 'origin', base, head)
+    if git('merge-base', base, head) != base:
+        raise ValueError('unexpected base')
+    git('checkout', '-q', '-b', 'pilot-head', head)
+    git('branch', 'pilot-base', base)
+    if len(git('diff', '--name-only', base, head).splitlines()) != case['files_changed']:
+        raise ValueError('unexpected diff')
+
+
+def review(folder, home, key):
+    env = dict(PATH=os.environ['PATH'], HOME=home, CI='true', NO_COLOR='1')
+    cli = ['node', root / 'dist/index.js']
+    if mode == 'ownkey':
+        env['OLLAMA_API_KEY'] = key
+        setup = subprocess.run(cli + ['config', '--provider', 'ollama', '--model',
+            'gpt-oss:120b', '--endpoint', 'https://ollama.com', '--no-database', '--yes'],
+            env=env, capture_output=True, timeout=60)
+        if setup.returncode:
+            return dict(status='config_failed')
+        cmd = cli + ['review', '--base', 'pilot-base', '--format', 'json']
+    else:
+        cmd = [tmp / 'cli/node_modules/.bin/coderabbit', 'review', '--agent',
+               '--fresh', '--committed', '--base', 'pilot-base', '--api-key', key]
+    start = time.monotonic()
+    proc = subprocess.run(cmd, cwd=folder, env=env, capture_output=True, text=True, timeout=960)
+    result = dict(status='failed', seconds=round(time.monotonic()-start, 2), exit=proc.returncode)
+    output = proc.stdout.replace(key, '[redacted]')
+    if proc.returncode:
+        message = output + proc.stderr
+        result['diagnostics'] = [x for x in ('401','403','429','rate_limit','environment_unsupported',
+            'unauthorized','forbidden','not found','review_skipped','timeout') if x in message.lower()]
+    elif mode == 'ownkey':
+        data = json.loads(output)
+        if isinstance(data.get('findings'), list):
+            result.update(status='complete', report=data)
+    else:
+        events = [json.loads(line) for line in output.splitlines() if line.startswith('{')]
+        if any(e.get('type') in ('error','review_skipped') for e in events):
+            return result
+        if events and events[-1].get('type') == 'complete':
+            result.update(status='reused' if events[-1].get('reused') else 'complete',
+                          report=[e for e in events if e.get('type') in ('finding','complete','review_context')])
+    return result
+
+
+failed = False
+for i, case in enumerate(cases):
+    folder = tmp / f'pilot-{i}'
+    if mode == 'prepare':
+        prepare(case, folder)
+        continue
+    name = {'ownkey':'OLLAMA_API_KEY','coderabbit':'CODERABBIT_API_KEY'}[mode]
+    key = os.environ.get(name, '').strip()
+    if not key:
+        sys.exit('Missing secret ' + name)
+    with tempfile.TemporaryDirectory() as home:
+        try:
+            result = review(folder, home, key)
+        except Exception as exc:
+            result = dict(status='failed', error=type(exc).__name__)
+    print(i, {k:v for k,v in result.items() if k != 'report'}, flush=True)
+    (root/'results').mkdir(exist_ok=True)
+    (root/'results'/f'{mode}-{i}.json').write_text(json.dumps(dict(case=case, **result)))
+    if result['status'] != 'complete':
+        failed = True
+        if result.get('diagnostics'):
+            break
+sys.exit(int(failed))
