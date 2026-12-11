@@ -328,6 +328,7 @@ Outside an interactive terminal (pipes, scripts, CI), or with `OWNKEY_NO_UI=1` s
 |---|---|
 | `ownkey` | Open the interactive session for the current folder. |
 | `ownkey config` | Set the AI provider, model, endpoint, and optional database. Run with no flags for an interactive wizard. |
+| `ownkey doctor [path]` | Check provider setup, repository settings and file selection before a review. |
 | `ownkey review [path]` | Review git changes: staged, uncommitted, or a branch against its base. |
 | `ownkey suggest [path]` | Audit a whole folder and store suggestions. |
 | `ownkey scan [path]` | List the files OwnKey would analyze, honoring `.gitignore` and `.ownkeyignore`. |
@@ -353,6 +354,22 @@ Outside an interactive terminal (pipes, scripts, CI), or with `OWNKEY_NO_UI=1` s
 | `--no-database` | Remove the database and use local storage only. |
 | `--reset` | Reset configuration to defaults. |
 | `-y, --yes` | Skip confirmation prompts. |
+
+#### `ownkey doctor [path]`
+
+Run this before your first PR to see which files OwnKey would select and why others were skipped.
+
+```bash
+ownkey doctor
+ownkey doctor --base origin/main
+ownkey doctor --offline --staged --max-files 10 --format json
+```
+
+Doctor checks your configured provider and asks its model-list endpoint for metadata. It sends no code or generation prompt, posts no comments and skips the database. Use `--offline` to check local setup without contacting the provider. Listing a model does not guarantee generation access, available quota or GitHub permissions.
+
+Doctor validates the supported settings in `.ownkey.yml` or `.ownkey.yaml` and flags unrecognized settings. It uses the same Git scope as `review` (staged changes first, otherwise tracked changes against HEAD). Stage new files to include them. The preview shows selection before model context limits. If the file cap cuts coverage short, Doctor suggests a value for `--max-files`.
+
+Exit code 1 means a check failed. Warnings, including an empty diff or a file cap, and intentionally skipped connectivity checks do not fail the command. For automation, inspect `checks`, `coverage.counts.overLimit` and `coverage.skipped` in JSON. Coverage is null when the preview cannot run.
 
 #### `ownkey review [path]`
 
