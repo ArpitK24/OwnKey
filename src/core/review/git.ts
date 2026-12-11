@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -133,4 +134,25 @@ export function parseChangedLines(patch: string): Map<string, Array<[number, num
         }
     }
     return out;
+}
+
+/** Pin the candidate revision before the model runs. An unborn branch has no HEAD. */
+export function reviewHead(root: string): string | null {
+    try {
+        return git(root, ['rev-parse', '--verify', 'HEAD']).trim();
+    } catch {
+        return null;
+    }
+}
+
+/** Never attribute working-tree edits or a different deletion preimage to a commit. */
+export function matchesRevision(root: string, revision: string, file: string, text: string): boolean {
+    try {
+        const blob = git(root, ['rev-parse', '--verify', `${revision}:${file}`]).trim();
+        const bytes = Buffer.from(text);
+        const hash = createHash(blob.length === 64 ? 'sha256' : 'sha1');
+        return hash.update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === blob;
+    } catch {
+        return false;
+    }
 }

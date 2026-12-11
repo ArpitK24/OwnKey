@@ -64,6 +64,11 @@ export class GitHubClient {
         this.repo = repo;
     }
 
+    get serverUrl(): string {
+        if (process.env.GITHUB_SERVER_URL) return process.env.GITHUB_SERVER_URL;
+        return this.apiUrl === 'https://api.github.com' ? 'https://github.com' : this.apiUrl;
+    }
+
     private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
         const res = await fetch(`${this.apiUrl.replace(/\/$/, '')}${path}`, {
             method,

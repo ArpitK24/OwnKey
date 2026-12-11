@@ -1,3 +1,4 @@
+import { receiptReason, type ReceiptOrigin, type ReviewReceipt } from './receipt.js';
 import { AIProvider } from '../../ai/provider.js';
 import type { Suggestion } from '../../types/index.js';
 
@@ -11,7 +12,7 @@ Reply with exactly one JSON object:
 {"verdicts": [{"index": 0, "verdict": "confirmed" | "rejected", "reason": "one short sentence"}]}`;
 
 export type VerificationStatus = 'confirmed' | 'rejected' | 'unverified';
-export type ReviewedSuggestion = Suggestion & { verification: VerificationStatus };
+export type ReviewedSuggestion = Suggestion & { verification: VerificationStatus; receipt?: ReviewReceipt };
 
 export interface Verdict {
     index: number;
@@ -23,12 +24,16 @@ const CONTEXT_LINES = 12;
 const MAX_FINDINGS_PER_CALL = 20;
 const VERIFICATION_TIMEOUT_MS = 60_000;
 
+function evidenceRange(lines: string[], line: number | undefined, context = CONTEXT_LINES) {
+    const count = Math.max(1, lines.length - Number(lines[lines.length - 1] === ''));
+    const at = Math.min(Math.max(1, line ?? 1), count);
+    return { line: at, startLine: Math.max(1, at - context), endLine: Math.min(count, at + context) };
+}
+
 /** Numbered lines around a finding, the evidence the checker sees. */
 export function evidence(lines: string[] | undefined, line: number | undefined, context = CONTEXT_LINES): string {
     if (!lines || !lines.length) return '(file not available)';
-    const at = Math.min(Math.max(1, line ?? 1), lines.length);
-    const from = Math.max(1, at - context);
-    const to = Math.min(lines.length, at + context);
+    const { line: at, startLine: from, endLine: to } = evidenceRange(lines, line, context);
     const out: string[] = [];
     for (let n = from; n <= to; n++) out.push(`${String(n).padStart(5)}${n === at ? ' >' : '  '} ${lines[n - 1]}`);
     return out.join('\n');
@@ -65,7 +70,8 @@ export async function verifyFindings(
     findings: Suggestion[],
     readLines: (file: string) => string[] | undefined,
     onRejected?: (finding: Suggestion, reason: string) => void,
-    timeoutMs = VERIFICATION_TIMEOUT_MS
+    timeoutMs = VERIFICATION_TIMEOUT_MS,
+    origin?: (file: string, lines: string[]) => ReceiptOrigin
 ): Promise<ReviewedSuggestion[]> {
     const reviewed = findings.map((finding): ReviewedSuggestion => ({ ...finding, verification: 'unverified' }));
     for (let start = 0; start < findings.length; start += MAX_FINDINGS_PER_CALL) {
@@ -102,7 +108,18 @@ export async function verifyFindings(
         }
         for (const v of verdicts ?? []) {
             if (!evidenceByIndex[v.index]?.length) continue;
-            batch[v.index].verification = v.status;
+            const finding = batch[v.index];
+            finding.verification = v.status;
+            if (v.status === 'confirmed') {
+                const lines = evidenceByIndex[v.index]!;
+                finding.receipt = {
+                    method: 'second-pass',
+                    reason: receiptReason(v.reason),
+                    file: finding.filePath,
+                    ...evidenceRange(lines, finding.line),
+                    ...(origin?.(finding.filePath, lines) ?? { source: 'unknown', revision: null }),
+                };
+            }
             if (v.status === 'rejected') onRejected?.(batch[v.index], v.reason);
         }
     }

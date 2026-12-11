@@ -74,6 +74,7 @@ Open a pull request from a branch in the same repository and the review appears 
 ### What lands on the pull request
 
 - **Summary and walkthrough.** One comment at the top of the pull request says what the change does, groups the changed files by purpose, estimates the review effort, points at the places worth a close look, and draws a sequence diagram when a flow between components changes. It is updated in place on every push.
+- **Review Receipts.** Expand **Why OwnKey confirmed this** to see the second-pass verifier’s explanation, the lines it checked and a link to the reviewed revision when available.
 - **Inline comments with one-click fixes.** Each finding is a review comment on the exact line, with the reasoning. When the fix is a clean replacement of those lines, it comes as a GitHub suggestion, so "Commit suggestion" applies it.
 - **Incremental reviews.** On a new push, only the commits since the last review are reviewed, and a problem already raised in a thread is never posted twice.
 - **Chat.** Mention `@ownkey` in a comment or a review thread to ask about the code. It reads the repository before it answers, and in a thread it answers about that line.
@@ -85,6 +86,19 @@ Preview the whole thing locally before you push, with no GitHub access at all:
 ```bash
 ownkey pr review --base origin/main
 ```
+
+### Inspect a Review Receipt
+
+For example, a reviewer might flag a missing `await` on line 5. The verifier can explain that the handler returns success before the database write finishes. Follow the commit link to check that claim against line 5, even if the inline comment landed on a nearby changed line.
+
+```bash
+ownkey review --base origin/main --format json
+ownkey pr review --pr 42 --repo owner/name --dry-run --json-output review.json
+```
+
+Each confirmed finding in the current run includes a `receipt` with the verifier’s `reason`, `file`, focus `line`, checked range (`startLine` through `endLine`), `source` and `revision`. GitHub reviews can also include a permalink in `url`. Deleted files use the revision before deletion. OwnKey checks the file contents against Git before attaching a revision. Staged and working-tree snapshots have a null revision.
+
+Receipts reuse the existing verification call. They add no model requests and leave severity and CI thresholds unchanged. A confirmation is a model assessment that you can check yourself. Unverified findings have no receipt. Missing or potentially sensitive reasons appear as null. Explanations are limited to 400 characters and filtering cannot catch every secret. Treat exported reports as sensitive. If a PR summary runs out of space, use JSON for the full list.
 
 This prints the summary comment and every inline comment exactly as they would be posted.
 
