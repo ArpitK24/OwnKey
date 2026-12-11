@@ -1,6 +1,7 @@
+import { Encryption } from '../../src/utils/encryption';
 import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'child_process';
-import { readdirSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
+import { readFileSync, readdirSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { makeHome, ownkey } from '../helpers/cli';
 import { startMockOllama } from '../helpers/mock-ollama';
@@ -126,4 +127,20 @@ it('flags an authenticated HTTP endpoint even offline and never prints the token
     expect(result.code).toBe(1);
     expect(result.out).toContain('HTTPS');
     expect(result.out).not.toContain('private-test-key');
+});
+
+it('never migrates legacy keys during either online or offline diagnostics', async () => {
+    const { home, config, run } = fixture();
+    const dir = join(home, '.ownkey');
+    // A closed local endpoint ensures that no credential can leave the test machine.
+    writeFileSync(config, JSON.stringify({ activeProvider: 'openai', providers: { openai: { endpoint: 'https://127.0.0.1:1' } } }));
+    const data = await Encryption.encrypt(JSON.stringify({ openai: 'test-secret' }), 'ownkey-local-encryption-key');
+    writeFileSync(join(dir, 'keys.enc'), data);
+    for (const args of [['--offline'], []]) {
+        const result = await run(...args);
+        expect(JSON.parse(result.stdout).checks.provider.status).toBe(args.length ? 'skipped' : 'fail');
+        expect(result.out).not.toContain('test-secret');
+        expect(readFileSync(join(dir, 'keys.enc'), 'utf8')).toBe(data);
+        expect(readdirSync(dir).sort()).toEqual(['config.json', 'keys.enc']);
+    }
 });

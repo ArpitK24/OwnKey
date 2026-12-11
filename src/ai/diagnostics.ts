@@ -64,7 +64,7 @@ export async function diagnoseProvider(offline: boolean): Promise<Check> {
         const config = await configManager.load();
         const name = config.activeProvider;
         if (!name || !AI_PROVIDERS.includes(name)) return { status: 'fail', message: 'Choose a provider with ownkey config --provider <name>.' };
-        const key = name === 'ollama' ? '' : await configManager.getApiKey(name);
+        const key = name === 'ollama' ? '' : await configManager.getApiKey(name, { readOnly: true });
         if (name !== 'ollama' && !key?.trim()) return { status: 'fail', message: 'Missing key. Run ownkey config --provider ' + name };
         const settings = config.providers[name];
         const model = settings?.model || AIProviderFactory.getRecommendedModel(name);

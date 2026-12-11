@@ -367,6 +367,8 @@ ownkey doctor --offline --staged --max-files 10 --format json
 
 Doctor checks your configured provider and asks its model-list endpoint for metadata. It sends no code or generation prompt, posts no comments and skips the database. Use `--offline` to check local setup without contacting the provider. Listing a model does not guarantee generation access, available quota or GitHub permissions.
 
+Doctor does not write log files or upgrade stored keys. OpenAI-compatible endpoints and Ollama endpoints with `OLLAMA_API_KEY` require HTTPS for diagnostics and reviews. Use the final endpoint URL directly. Authenticated requests reject redirects. Local Ollama still accepts HTTP when `OLLAMA_API_KEY` is unset.
+
 Doctor validates the supported settings in `.ownkey.yml` or `.ownkey.yaml` and flags unrecognized settings. It uses the same Git scope as `review` (staged changes first, otherwise tracked changes against HEAD). Stage new files to include them. The preview shows selection before model context limits. If the file cap cuts coverage short, Doctor suggests a value for `--max-files`.
 
 Exit code 1 means a check failed. Warnings, including an empty diff or a file cap, and intentionally skipped connectivity checks do not fail the command. For automation, inspect `checks`, `coverage.counts.overLimit` and `coverage.skipped` in JSON. Coverage is null when the preview cannot run.
@@ -486,6 +488,8 @@ ownkey config --provider openai \
 | `~/.ownkey/keys.enc` | AES-256-GCM encrypted key file, used when no keychain is available or `OWNKEY_NO_KEYCHAIN=1` is set. Encrypted with a random per-install secret in `~/.ownkey/master.key`; both files are readable only by you. |
 | `~/.ownkey/storage/` | Suggestions, kept for 7 days and capped at 100 per project. |
 | `~/.ownkey/backups/` | File backups created by `apply`. |
+
+File-backed credential updates use a temporary file and an exclusive lock. If a process is killed during an update, reads remain available. If updates repeatedly report a busy store, first verify that all OwnKey processes have stopped. Only then remove the empty `~/.ownkey/keys.enc.lock` directory and retry. Keep `keys.enc` and `master.key` together.
 
 OwnKey has no telemetry and no OwnKey-operated servers. The only network traffic is to the model provider you configured and, if you enabled it, your own database. With Ollama, analysis is fully local.
 
