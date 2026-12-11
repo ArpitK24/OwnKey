@@ -82,10 +82,17 @@ export function changedPaths(root: string, scope: ReviewScope): ChangedPath[] {
     return paths;
 }
 
-export function readTextBlob(root: string, id: string, maxBytes: number): string | undefined {
-    if (Number(git(root, ['cat-file', '-s', id])) > maxBytes) return undefined;
+export function readTextBlob(root: string, id: string, maxBytes: number, onSkip?: (reason: string) => void): string | undefined {
+    if (Number(git(root, ['cat-file', '-s', id])) > maxBytes) {
+        onSkip?.('too large');
+        return;
+    }
     const text = git(root, ['cat-file', 'blob', id]);
-    return text.includes('\0') ? undefined : text;
+    if (text.includes('\0')) {
+        onSkip?.('binary');
+        return;
+    }
+    return text;
 }
 
 export function collectChanges(root: string, scope: ReviewScope, files: string[], deleted = new Set<string>()): ChangeSet {

@@ -10,6 +10,14 @@ export class FileScanner {
     private ig: Ignore;
     private maxFileSize: number;
     private rootPath: string;
+    private exclusions = new Map<string, string>();
+
+    exclusion(file: string): string | undefined {
+        if (this.ig.ignores(file)) return 'ignored';
+        if (BINARY_EXTENSIONS.includes(extname(file).toLowerCase())) return 'binary';
+        return this.exclusions.get(file);
+    }
+
     private skippedFiles: string[] = [];
     private warnings: string[] = [];
 
@@ -44,6 +52,7 @@ export class FileScanner {
     }
 
     async scan(): Promise<ScanResult> {
+        this.exclusions.clear();
         await this.initialize();
 
         const files: FileMetadata[] = [];
@@ -106,6 +115,7 @@ export class FileScanner {
 
             // Check file size
             if (stats.size > this.maxFileSize) {
+                this.exclusions.set(relativePath.replace(/\\/g, '/'), 'too large');
                 this.skippedFiles.push(`${relativePath} (too large: ${this.formatBytes(stats.size)})`);
                 return;
             }
@@ -119,6 +129,7 @@ export class FileScanner {
 
             // Check if file is actually text (simple heuristic)
             if (!(await this.isTextFile(fullPath))) {
+                this.exclusions.set(relativePath.replace(/\\/g, '/'), 'binary');
                 this.skippedFiles.push(`${relativePath} (binary content)`);
                 return;
             }
@@ -131,6 +142,7 @@ export class FileScanner {
                 extension: ext,
             });
         } catch (error) {
+            this.exclusions.set(relativePath.replace(/\\/g, '/'), 'unreadable');
             this.warnings.push(`Cannot process file: ${relativePath}`);
         }
     }

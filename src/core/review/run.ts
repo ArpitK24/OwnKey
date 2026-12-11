@@ -21,7 +21,9 @@ export interface ReviewTarget {
 }
 
 /** Work out which changed files to review, honouring .gitignore/.ownkeyignore, size and binary rules. */
-export async function prepareReview(root: string, scope: ReviewScope, maxFiles = 25, pathFilters: string[] = []): Promise<ReviewTarget> {
+export async function prepareReview(root: string, scope: ReviewScope, maxFiles = 25, pathFilters: string[] = [],
+    onSkip?: (file: string, reason: string) => void
+): Promise<ReviewTarget> {
     if (!Number.isSafeInteger(maxFiles) || maxFiles < 1) throw new Error('--max-files must be a positive integer');
     // Stable sort preserves Git order within each group, including before snapshot capture.
     const paths = changedPaths(root, scope).sort((a, b) => Number(a.deleted) - Number(b.deleted));
@@ -33,14 +35,25 @@ export async function prepareReview(root: string, scope: ReviewScope, maxFiles =
     const snapshots = new Map<string, string>();
     for (const { file, deleted, regular, blob } of paths) {
         if (!regular) {
+            onSkip?.(file, 'non-regular file');
             metadata.delete(file);
             continue;
         }
-        if (!blob) continue;
+        if (!passesPathFilters(file, pathFilters)) {
+            onSkip?.(file, 'path filter');
+            continue;
+        }
+        if (!blob) {
+            if (!metadata.has(file)) onSkip?.(file, scanner.exclusion(file) ?? 'unavailable');
+            continue;
+        }
         // A working copy may be missing, recreated or different from the index.
         metadata.delete(file);
-        if (!scanner.allowsBlob(file) || !passesPathFilters(file, pathFilters)) continue;
-        const text = readTextBlob(root, blob, MAX_FILE_SIZE_BYTES);
+        if (!scanner.allowsBlob(file)) {
+            onSkip?.(file, scanner.exclusion(file) ?? 'ignored');
+            continue;
+        }
+        const text = readTextBlob(root, blob, MAX_FILE_SIZE_BYTES, reason => onSkip?.(file, reason));
         if (text === undefined) continue;
         metadata.set(file, {
             path: join(root, file), relativePath: file, extension: extname(file),
@@ -51,6 +64,7 @@ export async function prepareReview(root: string, scope: ReviewScope, maxFiles =
     const reviewable = paths.map(({ file }) => file).filter((f) => metadata.has(f));
     const selected = reviewable.slice(0, maxFiles);
     for (const skipped of reviewable.slice(selected.length)) {
+        onSkip?.(skipped, 'max-files');
         metadata.delete(skipped);
         snapshots.delete(skipped);
     }
