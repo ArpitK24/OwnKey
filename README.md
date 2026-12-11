@@ -33,7 +33,7 @@
 
 ## Set it up in two minutes
 
-1. Add your model key as a repository secret (Settings, then Secrets and variables, then Actions). It never leaves GitHub's secret store and is never written to your repository.
+1. Add your model key as a repository secret (Settings, then Secrets and variables, then Actions). The workflow passes it to OwnKey at runtime. Keep the key out of your repository.
 2. Commit this workflow:
 
 
@@ -56,7 +56,9 @@ permissions:
 jobs:
   review:
     # Comments on issues (not pull requests) need nothing from OwnKey
-    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    if: >-
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -68,7 +70,7 @@ jobs:
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Open a pull request and the review appears within a few minutes. With Ollama Cloud, use `provider: ollama`, `endpoint: https://ollama.com`, `model: gpt-oss:120b`, and your Ollama key as `api-key`.
+Open a pull request from a branch in the same repository and the review appears within a few minutes. With Ollama Cloud, use `provider: ollama`, `endpoint: https://ollama.com`, `model: gpt-oss:120b`, and your Ollama key as `api-key`.
 
 ### What lands on the pull request
 
@@ -102,7 +104,7 @@ This prints the summary comment and every inline comment exactly as they would b
 | `base` | `HEAD~1` | For `push` events only: the ref to review against. |
 | `version` | `latest` | OwnKey version from npm. |
 
-On a pull request from a fork, GitHub gives the workflow a read-only token, so OwnKey cannot comment. The review still runs and its findings go to the job summary and SARIF.
+The example skips fork pull requests because [GitHub withholds repository secrets by default](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories). A skipped review produces no findings, review summary or SARIF file. To review a fork locally, check out the PR and run `ownkey review --base origin/main` with your configured provider. Keep untrusted PR code away from privileged workflow credentials.
 
 ### .ownkey.yml
 

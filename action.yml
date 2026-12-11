@@ -74,14 +74,27 @@ runs:
       run: npm install -g "ownkey@${{ inputs.version }}"
 
     - name: Configure provider
+      id: provider
       shell: bash
       env:
         OWNKEY_NO_KEYCHAIN: '1'
         OK_PROVIDER: ${{ inputs.provider }}
+        OK_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        OK_FAIL_ON: ${{ inputs.fail-on }}
         OK_KEY: ${{ inputs.api-key }}
         OK_MODEL: ${{ inputs.model }}
         OK_ENDPOINT: ${{ inputs.endpoint }}
       run: |
+        if [[ "$OK_FORK" == true && -z "$OK_KEY" && ( "$OK_PROVIDER" != ollama || "$OK_ENDPOINT" == https://ollama.com* ) ]]; then
+          echo "skipped=true" >> "$GITHUB_OUTPUT"
+          echo "OwnKey could not review this fork PR because the provider key is unavailable." >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$OK_FAIL_ON" ]; then
+            echo "::error::Cannot evaluate the required OwnKey severity gate without a provider key."
+            exit 1
+          fi
+          echo "::notice::Skipping OwnKey review because the fork PR has no provider key."
+          exit 0
+        fi
         args=(config --provider "$OK_PROVIDER" --no-database --yes)
         if [ -n "$OK_KEY" ]; then
           if [ "$OK_PROVIDER" = "ollama" ]; then echo "OLLAMA_API_KEY=$OK_KEY" >> "$GITHUB_ENV"; else args+=(--api-key "$OK_KEY"); fi
@@ -92,7 +105,7 @@ runs:
 
     - name: Review the pull request
       id: review
-      if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
+      if: ${{ steps.provider.outputs.skipped != 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') }}
       shell: bash
       env:
         OWNKEY_NO_KEYCHAIN: '1'
