@@ -79,7 +79,7 @@ export class BackupManager {
     /**
      * List all available backups
      */
-    async listBackups(): Promise<BackupInfo[]> {
+    async listBackups(pendingOnly = false): Promise<BackupInfo[]> {
         if (!existsSync(this.backupDir)) {
             return [];
         }
@@ -88,6 +88,7 @@ export class BackupManager {
         const backups: BackupInfo[] = [];
 
         for (const entry of entries) {
+            if (pendingOnly && existsSync(join(this.backupDir, entry, 'restored'))) continue;
             const metadataPath = join(this.backupDir, entry, 'metadata.json');
             if (existsSync(metadataPath)) {
                 const metadata = JSON.parse(await readFile(metadataPath, 'utf-8')) as BackupMetadata;
@@ -133,6 +134,7 @@ export class BackupManager {
 
         // Check the whole backup before changing anything, including files undo removes.
         const created = files ? [] : metadata.created ?? [];
+        const unchanged = new Set<string>();
         if (!force) {
             for (const file of [...(files ?? metadata.files), ...created]) {
                 const expected = metadata.appliedHashes?.[file];
@@ -143,25 +145,32 @@ export class BackupManager {
                     return null;
                 });
                 if (!stat && created.includes(file)) continue;
-                if (!stat?.isFile() || createHash('sha256').update(await readFile(path)).digest('hex') !== expected) {
+                const current = stat?.isFile() ? await readFile(path) : undefined;
+                if (current && !created.includes(file) && current.equals(await readFile(join(storeDir, file)))) {
+                    // A previous attempt may have restored this path before being interrupted.
+                    unchanged.add(file);
+                    continue;
+                }
+                if (!current || createHash('sha256').update(current).digest('hex') !== expected) {
                     throw new Error(`Changed since apply: ${file}. Save your edits before undoing this backup.`);
                 }
             }
         }
 
         for (const file of files || metadata.files) {
+            if (unchanged.has(file)) continue;
             const sourcePath = join(storeDir, file);
             const targetPath = join(root, file);
-            if (existsSync(sourcePath)) {
-                await mkdir(dirname(targetPath), { recursive: true });
-                await copyFile(sourcePath, targetPath);
-            }
+            await mkdir(dirname(targetPath), { recursive: true });
+            await copyFile(sourcePath, targetPath);
         }
 
         if (!files) {
             for (const file of metadata.created || []) {
                 await rm(join(root, file), { force: true });
             }
+            // Keep historical backups available by ID, but never replay them in batch undo.
+            await writeFile(join(backupPath, 'restored'), new Date().toISOString());
         }
     }
 

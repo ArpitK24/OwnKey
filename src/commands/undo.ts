@@ -44,7 +44,7 @@ export const undoCommand = new Command('undo')
             }
 
             if (options.last) {
-                const latest = (await backupManager.listBackups())[0];
+                const latest = (await backupManager.listBackups(true))[0];
                 if (!latest) {
                     console.log(chalk.yellow('\n  Nothing to undo.\n'));
                     return;
@@ -76,7 +76,7 @@ export const undoCommand = new Command('undo')
 async function listRecentApplies(backupManager: BackupManager): Promise<void> {
     console.log(chalk.bold('\n📋 Recent Applies:\n'));
 
-    const backups = await backupManager.listBackups();
+    const backups = await backupManager.listBackups(true);
 
     if (backups.length === 0) {
         console.log(chalk.gray('  No backups found.\n'));
@@ -137,7 +137,7 @@ async function undoBackup(backupManager: BackupManager, backupId: string): Promi
  * Undo all applies from today
  */
 async function undoAllToday(backupManager: BackupManager): Promise<void> {
-    const backups = await backupManager.listBackups();
+    const backups = await backupManager.listBackups(true);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
@@ -177,7 +177,7 @@ async function undoAllToday(backupManager: BackupManager): Promise<void> {
  * Interactive undo - let user choose from list
  */
 async function interactiveUndo(backupManager: BackupManager): Promise<void> {
-    const backups = await backupManager.listBackups();
+    const backups = await backupManager.listBackups(true);
 
     if (backups.length === 0) {
         console.log(chalk.yellow('\n  No backups found.\n'));
