@@ -70,3 +70,34 @@ describe('double check', () => {
         expect(newFilesIn('diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\ndiff --git a/y b/y\nindex 1..2\n')).toEqual(['x']);
     });
 });
+
+describe('review receipts', () => {
+    it('keeps the exact evidence window and reason across verification batches', async () => {
+        let calls = 0;
+        const provider = { chat: async () => JSON.stringify({ verdicts: [
+            { index: 0, verdict: 'confirmed', reason: 'batch ' + ++calls },
+            { index: 1, verdict: 'rejected', reason: 'no issue' },
+        ] }) } as unknown as AIProvider;
+        const out = await verifyFindings(provider, Array.from({ length: 21 }, () => s('issue', 17)), () => Array(50).fill('code'));
+        expect(calls).toBe(2);
+        expect(out[0].receipt).toMatchObject({ file: 'a.js', line: 17, startLine: 5, endLine: 29, reason: 'batch 1' });
+        expect(out[1]).not.toHaveProperty('receipt');
+        expect(out[2]).not.toHaveProperty('receipt');
+        expect(out[20].receipt?.reason).toBe('batch 2');
+    });
+
+    it('reports unavailable reasons without substituting the original claim', async () => {
+        const reply = JSON.stringify({ verdicts: [undefined, '  ', 'token=private', 'Bearer abc123'].map((reason, index) =>
+            ({ index, verdict: 'confirmed', reason })) });
+        const out = await verifyFindings(fake(reply), Array(4).fill(s('claim', 99)), () => ['only line', '']);
+        for (const finding of out) expect(finding.receipt).toMatchObject({ reason: null, line: 1, endLine: 1 });
+    });
+
+    it('does not add a receipt for disputed verdicts or unavailable evidence', async () => {
+        const reply = JSON.stringify({ verdicts: [{ index: 0, verdict: 'confirmed' }, { index: 0, verdict: 'rejected' }] });
+        for (const lines of [undefined, ['code']]) {
+            const [finding] = await verifyFindings(fake(reply), [s('issue')], () => lines);
+            expect(finding).not.toHaveProperty('receipt');
+        }
+    });
+});
