@@ -148,21 +148,9 @@ export class FileScanner {
     }
 
     private async isTextFile(filePath: string): Promise<boolean> {
-        try {
-            const buffer = await readFile(filePath);
-            const sample = buffer.subarray(0, Math.min(8000, buffer.length));
-
-            // Check for null bytes (common in binary files)
-            for (let i = 0; i < sample.length; i++) {
-                if (sample[i] === 0) {
-                    return false;
-                }
-            }
-
-            return true;
-        } catch {
-            return false;
-        }
+        // Propagate I/O errors to processFile's unreadable handler.
+        const buffer = await readFile(filePath);
+        return !buffer.subarray(0, 8000).includes(0);
     }
 
     async loadFileContents(files: FileMetadata[]): Promise<FileContent[]> {
