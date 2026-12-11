@@ -283,6 +283,13 @@ describe('ownkey pr', () => {
             expect(gh.state.reviews).toHaveLength(previousReviews + 1);
             expect(gh.state.reviews.at(-1).comments[0].body).toContain('Zero page size');
             expect(confirmed.stderr).toContain('confirmed issues');
+
+            const rerun = await ownkey(args, { home, cwd: repo, env });
+            expect(rerun.code, rerun.out).toBe(1);
+            expect(rerun.stderr).toContain('confirmed issues');
+            expect(gh.state.reviews).toHaveLength(previousReviews + 1);
+            const stricter = await ownkey([...args.slice(0, -1), 'critical'], { home, cwd: repo, env });
+            expect(stricter.code, stricter.out).toBe(0);
         } finally {
             model.state.verificationLimit = Infinity;
         }

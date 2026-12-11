@@ -94,7 +94,7 @@ This prints the summary comment and every inline comment exactly as they would b
 | `model` | provider default | Any model your key can access. |
 | `endpoint` | | Ollama URL (`https://ollama.com` for Ollama Cloud) or an OpenAI-compatible base URL. |
 | `severity` | `.ownkey.yml`, else `low` | Minimum severity to report. |
-| `fail-on` | | Fail the job when a confirmed finding is at or above this severity. |
+| `fail-on` | | Fail the job when a confirmed finding is at or above this severity. Gated runs review the full PR up to the file limit, including on reruns. This can increase model usage. |
 | `max-files` | `.ownkey.yml`, else `25` | Maximum changed files to review per run. |
 | `max-steps` | `6` | Tool rounds the reviewer may use to investigate. |
 | `comment` | `true` | Post on the pull request. With `false`, results go only to the job summary and SARIF. |
