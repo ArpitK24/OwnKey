@@ -1,0 +1,52 @@
+name: Review pilot
+on:
+  push:
+    branches: [benchmark/review-pilot-05]
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        reviewer: [nim, coderabbit]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: matrix.reviewer == 'nim'
+        run: npm ci && npm run build
+      - if: matrix.reviewer == 'nim'
+        run: python3 benchmarks/pilot/run.py prepare
+      - if: matrix.reviewer == 'nim'
+        run: python3 benchmarks/pilot/run.py nim
+        env:
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY || secrets.NVIDIA_API_KEY || secrets.NIM_API_KEY }}
+      - if: matrix.reviewer == 'coderabbit'
+        run: |
+          python3 - <<'PYTHON'
+          import subprocess, os, json
+          data = json.loads(subprocess.check_output(['curl','--silent','--show-error','--fail',
+              '--max-time','30','-H','x-coderabbitai-api-key: '+os.environ['CODERABBIT_API_KEY'],
+              'https://api.coderabbit.ai/v1/me']))
+          def inspect_key(obj):
+              if isinstance(obj, dict):
+                  for k,v in obj.items():
+                      if k in ('key_type','keyType','api_key_type','apiKeyType','type','kind','principal_type') and str(v).lower() in ('agentic','user','user_key','agentic_key','user_api_key','agentic_api_key','legacy'):
+                          print('Identity category', k, v)
+                      inspect_key(v)
+          inspect_key(data)
+          PYTHON
+        env:
+          CODERABBIT_API_KEY: ${{ secrets.CODERABBIT_API_KEY }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilot-${{ matrix.reviewer }}
+          path: results/*.json
+          retention-days: 3
