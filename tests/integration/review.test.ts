@@ -95,6 +95,7 @@ describe('ownkey review', () => {
         expect(r.code).toBe(0);
         const report = JSON.parse(r.stdout);
         expect(report.scope).toBe('uncommitted changes');
+        expect(report.findings[0].receipt).toMatchObject({ source: 'working', revision: null, reason: null, method: 'second-pass' });
         expect(report.findings).toHaveLength(1);
         expect(report.findings[0]).toMatchObject({ filePath: 'src/total.js', severity: 'high', line: 3 });
         const prompt = mock.state.requests.find((q: any) => String(q.prompt ?? '').includes('Changes Under Review')).prompt as string;
@@ -121,6 +122,7 @@ describe('ownkey review', () => {
         expect(r.code).toBe(0);
         expect(r.stderr).toContain('Unverified findings: 1');
         expect(JSON.parse(r.stdout).findings).toMatchObject([{ severity: 'high', verification: 'unverified' }]);
+        expect(JSON.parse(r.stdout).findings[0]).not.toHaveProperty('receipt');
     });
 
     it('reports findings from a partial response and gates on the confirmed severity only', async () => {
@@ -134,7 +136,7 @@ describe('ownkey review', () => {
         expect(high.code).toBe(0);
         expect(JSON.parse(high.stdout).findings).toMatchObject([
             { severity: 'high', verification: 'unverified' },
-            { severity: 'medium', verification: 'confirmed' },
+            { severity: 'medium', verification: 'confirmed', receipt: { source: 'staged', revision: null, line: 4, reason: null } },
         ]);
         mock.state.script = [JSON.stringify(candidates), verdicts];
         const medium = await ownkey(['review', '--staged', '--format', 'json', '--fail-on', 'medium'], { home, cwd: repo });
@@ -208,6 +210,7 @@ describe('ownkey review', () => {
         const r = await ownkey(['review', '--quick', '--format', 'json'], { home, cwd: repo });
         expect(r.code).toBe(0);
         expect(mock.state.requests).toHaveLength(1);
+        expect(JSON.parse(r.stdout).findings[0]).not.toHaveProperty('receipt');
         expect(mock.state.requests[0].system).not.toContain('Working as an agent');
         git(repo, 'checkout', '--', 'src/total.js');
     });
@@ -243,6 +246,42 @@ describe('ownkey review', () => {
         expect(result.stdout).toContain('No changed files were selected for review');
         expect(result.stdout).not.toContain('No issues found');
         expect(mock.state.requests).toHaveLength(before);
+    });
+
+    it('pins clean files and deletions to different revisions and refuses dirty links', async () => {
+        const cwd = join(home, 'receipt-repo');
+        mkdirSync(cwd);
+        git(cwd, 'init', '-q', '-b', 'main');
+        git(cwd, 'config', 'user.email', 't@t');
+        git(cwd, 'config', 'user.name', 't');
+        const commit = () => {
+            git(cwd, 'add', '-A');
+            git(cwd, 'commit', '-qm', 'fixture');
+            return git(cwd, 'rev-parse', 'HEAD').trim();
+        };
+        writeFileSync(join(cwd, 'old.ts'), 'export const old = 1;\n');
+        const base = commit();
+        git(cwd, 'checkout', '-qb', 'feature');
+        git(cwd, 'rm', 'old.ts');
+        const file = join(cwd, 'live.ts');
+        writeFileSync(file, 'export const n = 2;\n');
+        const head = commit();
+        const run = async () => {
+            const start = mock.state.requests.length;
+            mock.state.script = [
+                JSON.stringify(['live.ts', 'old.ts'].map(filePath => ({ ...JSON.parse(reply)[0], filePath, line: 1, diff: '' }))),
+                JSON.stringify({ verdicts: [0, 1].map(index => ({ index, verdict: 'confirmed', reason: 'Checked line 1' })) }),
+            ];
+            const r = await ownkey(['review', '--base', 'main', '--format', 'json'], { home, cwd });
+            expect(r.code, r.out).toBe(0);
+            expect(mock.state.requests.length - start).toBe(2);
+            return Object.fromEntries(JSON.parse(r.stdout).findings.map((f: any) => [f.filePath, f.receipt]));
+        };
+        const clean = await run();
+        expect(clean['live.ts']).toMatchObject({ source: 'head', revision: head, reason: 'Checked line 1' });
+        expect(clean['old.ts']).toMatchObject({ source: 'deleted', revision: base, endLine: 1 });
+        writeFileSync(file, 'export const n = 3;\n');
+        expect((await run())['live.ts']).toMatchObject({ source: 'working', revision: null });
     });
 
     it('explains when run outside a git repository', async () => {
