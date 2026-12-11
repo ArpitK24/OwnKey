@@ -1,5 +1,6 @@
 import type { ReviewCoverage } from '../review/run.js';
 import { coverageMessage, type Finding } from '../review/report.js';
+import { renderReceipts } from './receipts.js';
 import type { PullSummary } from './summary.js';
 
 /** Marks OwnKey's summary comment; the same marker 1.1 used, so old comments are updated in place. */
@@ -52,6 +53,8 @@ export interface SummaryCommentInput {
     walkthrough: boolean;
     /** Findings posted inline on this run */
     posted: Finding[];
+    /** Include repeated confirmations without duplicating their inline comments. */
+    findings?: Finding[];
     /** Findings this run that could not go inline (outside the diff) */
     outside: Finding[];
     unverified: Finding[];
@@ -116,6 +119,7 @@ export function renderSummaryComment(input: SummaryCommentInput): string {
         for (const f of input.unverified) out.push(`| ${f.severity} | \`${f.filePath}:${f.line}\` | ${cell(f.content)} |`);
         out.push('');
     }
+    const receiptIndex = out.length;
     out.push(coverageMessage(input.coverage), '');
 
     out.push(
@@ -124,6 +128,10 @@ export function renderSummaryComment(input: SummaryCommentInput): string {
             'Configure with <code>.ownkey.yml</code>. Powered by <a href="https://github.com/ArpitK24/OwnKey">OwnKey</a> on your own model key.</sub>'
     );
     out.push(writeState(input.state));
+    // Reserve room for existing findings, coverage and checkpoint before adding receipts.
+    const budget = 65000 - out.join('\n').length - 2;
+    const receipts = renderReceipts(input.findings ?? [...input.posted, ...input.outside], budget);
+    if (receipts) out.splice(receiptIndex, 0, receipts);
     return out.join('\n') + '\n';
 }
 

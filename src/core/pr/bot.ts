@@ -9,6 +9,7 @@ import { collectChanges, resolveScope, type ReviewScope } from '../review/git.js
 import { anchorLine, sortFindings, type Finding } from '../review/report.js';
 import { analyzeChanges, prepareReview, reviewCoverage, type ReviewCoverage } from '../review/run.js';
 import { RepoTools, runAgentChat, type AgentStep } from '../review/agent.js';
+import { receiptUrl } from './receipts.js';
 import { readState, renderSummaryComment, SUMMARY_MARKER, HELP_TEXT, writeState, type BotState } from './comment.js';
 import { GitHubClient, GitHubError, type IssueComment, type NewReviewComment, type PullInfo, type ReviewComment } from './github.js';
 import { alreadyPosted, inlineCommentBody, isCommentable, nearestCommentable, toSuggestedChange, FINDING_MARKER } from './inline.js';
@@ -191,6 +192,14 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
             .map((s) => ({ ...s, line: anchorLine(s, target.changes.changedLines.get(s.filePath)) }))
     );
 
+    if (o.client && pull && headSha === pull.head.sha) {
+        for (const { receipt } of findings) {
+            if (!receipt) continue;
+            const url = receiptUrl(receipt, o.client.owner, o.client.repo, o.client.serverUrl);
+            if (url) receipt.url = url;
+        }
+    }
+
     // Inline where GitHub allows it, never twice for the same problem
     const inline: NewReviewComment[] = [];
     const outside: Finding[] = [];
@@ -250,6 +259,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
             summary: summary ?? undefined,
             walkthrough: config.reviews.walkthrough,
             posted: postedNow,
+            findings,
             outside: outsideNow,
             unverified,
             repeated,
