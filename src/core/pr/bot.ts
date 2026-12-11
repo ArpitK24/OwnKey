@@ -237,8 +237,12 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
     }
 
     const verificationIncomplete = (o.doubleCheck ?? !o.quick) && suggestions.some((s) => s.verification === 'unverified');
-    // Keep the prior checkpoint so failed verification can be retried on the same head.
-    const newState: BotState = { reviewed: o.summaryOnly || verificationIncomplete ? state.reviewed : headSha, ...(state.paused ? { paused: true } : {}) };
+    // Resume from the same base until every eligible file fits. A capped full
+    // review may include files older than the previous incremental checkpoint.
+    const reviewed = coverage.overLimit > 0
+        ? (incremental ? state.reviewed : undefined)
+        : (o.summaryOnly || verificationIncomplete ? state.reviewed : headSha);
+    const newState: BotState = { reviewed, ...(state.paused ? { paused: true } : {}) };
     const reviewBody = inline.length ? `OwnKey found ${inline.length} issue${inline.length === 1 ? '' : 's'} in ${range}. The summary comment has the overview.` : undefined;
 
     const render = (postedNow: Finding[], outsideNow: Finding[]) =>

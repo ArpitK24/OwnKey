@@ -319,4 +319,30 @@ describe('ownkey pr', () => {
         expect(noPr.code).toBe(2);
         expect(noPr.out).toContain('--base');
     });
+
+    it('retries files omitted by a capped incremental review after the next push', async () => {
+        model.state.findings = [];
+        const args = ['pr', 'review', '--pr', '7', '--repo', 'o/r'];
+        const opts = { home, cwd: repo, env };
+        const push = (...files: string[]) => {
+            for (const file of files) writeFileSync(join(repo, 'src', file), 'export const n = 1;\n');
+            git(repo, 'add', 'src');
+            git(repo, 'commit', '-qm', 'add files');
+            gh.state.pull.head.sha = git(repo, 'rev-parse', 'HEAD');
+        };
+        expect((await ownkey([...args, '--full'], opts)).code).toBe(0);
+        push('first.js', 'omitted.js');
+        const capped = await ownkey([...args, '--max-files', '1'], opts);
+        expect(capped.code, capped.out).toBe(0);
+        expect(gh.state.issueComments[0].body).toContain('1 over the file limit');
+        push('later.js');
+        const start = model.state.prompts.length;
+        const retry = await ownkey([...args, '--max-files', '10'], opts);
+        expect(retry.code, retry.out).toBe(0);
+        const prompt = model.state.prompts.slice(start).find(p => p.includes('Changes Under Review'))!;
+        expect(prompt).toContain('### src/omitted.js');
+        expect(prompt).toContain('### src/later.js');
+        expect(prompt).not.toContain('### src/orders.js');
+        expect((await ownkey(args, opts)).stderr).toContain('already reviewed');
+    });
 });
