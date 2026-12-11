@@ -1,3 +1,4 @@
+import { providerFetch } from './transport.js';
 import type { AnalyzeOptions } from '../types/index.js';
 import { AIProvider, type ChatMessage } from './provider.js';
 import { logger } from '../utils/logger.js';
@@ -34,7 +35,7 @@ export class OllamaProvider extends AIProvider {
 
     async testConnection(): Promise<boolean> {
         try {
-            const response = await fetch(`${this.baseUrl}/api/tags`, {
+            const response = await providerFetch(`${this.baseUrl}/api/tags`, {
                 method: 'GET',
                 headers: ollamaHeaders(),
             });
@@ -64,7 +65,7 @@ export class OllamaProvider extends AIProvider {
 
         let response: Response;
         try {
-            response = await fetch(url, {
+            response = await providerFetch(url, {
                 method: 'POST',
                 signal,
                 headers: ollamaHeaders({ 'Content-Type': 'application/json' }),
@@ -104,7 +105,7 @@ export class OllamaProvider extends AIProvider {
      */
     static async getAvailableModels(baseUrl: string = 'http://localhost:11434'): Promise<string[]> {
         try {
-            const response = await fetch(`${baseUrl}/api/tags`, { headers: ollamaHeaders() });
+            const response = await providerFetch(`${baseUrl}/api/tags`, { headers: ollamaHeaders() });
             if (!response.ok) {
                 return [];
             }
@@ -122,7 +123,7 @@ export class OllamaProvider extends AIProvider {
      */
     static async isOllamaRunning(baseUrl: string = 'http://localhost:11434'): Promise<boolean> {
         try {
-            const response = await fetch(`${baseUrl}/api/tags`, { headers: ollamaHeaders() });
+            const response = await providerFetch(`${baseUrl}/api/tags`, { headers: ollamaHeaders() });
             return response.ok;
         } catch {
             return false;

@@ -1,3 +1,4 @@
+import { providerFetch } from './transport.js';
 import type { AnalyzeOptions } from '../types/index.js';
 import { AIProvider, type ChatMessage } from './provider.js';
 import { logger } from '../utils/logger.js';
@@ -20,7 +21,7 @@ export class OpenAIProvider extends AIProvider {
 
     async testConnection(): Promise<boolean> {
         try {
-            const response = await fetch(`${this.baseUrl}/models`, {
+            const response = await providerFetch(`${this.baseUrl}/models`, {
                 headers: {
                     'Authorization': `Bearer ${this.apiKey}`,
                 },
@@ -59,7 +60,7 @@ export class OpenAIProvider extends AIProvider {
         try {
             logger.verbose(`Calling OpenAI (${this.model})...`);
 
-            const response = await fetch(`${this.baseUrl}/chat/completions`, {
+            const response = await providerFetch(`${this.baseUrl}/chat/completions`, {
                 method: 'POST',
                 signal: options?.signal,
                 headers: {
@@ -73,7 +74,7 @@ export class OpenAIProvider extends AIProvider {
                 // Some OpenAI-compatible models reject max_tokens/temperature; retry once in reasoning shape.
                 const text = await res.clone().text();
                 if (/max_tokens|temperature|max_completion_tokens|unsupported/i.test(text)) {
-                    res = await fetch(`${this.baseUrl}/chat/completions`, {
+                    res = await providerFetch(`${this.baseUrl}/chat/completions`, {
                         method: 'POST',
                         signal: options?.signal,
                         headers: {
@@ -107,7 +108,7 @@ export class OpenAIProvider extends AIProvider {
 
     static async getAvailableModels(apiKey: string): Promise<string[]> {
         try {
-            const response = await fetch('https://api.openai.com/v1/models', {
+            const response = await providerFetch('https://api.openai.com/v1/models', {
                 headers: {
                     'Authorization': `Bearer ${apiKey}`,
                 },

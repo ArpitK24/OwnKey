@@ -109,7 +109,7 @@ export function normalizeRepoConfig(raw: unknown): RepoConfig {
 }
 
 /** Read `.ownkey.yml` from a repository root. A broken file is an error, not a silent default. */
-export function loadRepoConfig(root: string): RepoConfig & { source?: string } {
+export function loadRepoConfig(root: string, inspect?: (raw: unknown) => void): RepoConfig & { source?: string } {
     for (const name of REPO_CONFIG_FILES) {
         const file = join(root, name);
         if (!existsSync(file)) continue;
@@ -119,6 +119,7 @@ export function loadRepoConfig(root: string): RepoConfig & { source?: string } {
         } catch (e) {
             throw new Error(`${name} is not valid YAML: ${(e as Error).message.split('\n')[0]}`);
         }
+        inspect?.(raw ?? {});
         return { ...normalizeRepoConfig(raw ?? {}), source: name };
     }
     return normalizeRepoConfig({});

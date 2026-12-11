@@ -1,5 +1,6 @@
 import { AIProvider } from '../types/index.js';
-import { readFile, writeFile, mkdir, chmod } from 'fs/promises';
+import { readFile, open, mkdir, rename, unlink, rmdir } from 'fs/promises';
+import { setTimeout as sleep } from 'timers/promises';
 import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
 import { join } from 'path';
@@ -24,6 +25,24 @@ const SERVICE_NAME = 'ownkey-cli';
 // Keys written by OwnKey <= 1.0.2 used this fixed password. Read-only now, for one-time migration.
 const LEGACY_PASSWORD = 'ownkey-local-encryption-key';
 const MASTER_KEY_FILE = 'master.key';
+
+// Install only complete, flushed files. A failed write leaves the previous file intact.
+async function replaceSecret(path: string, data: string): Promise<void> {
+    const temp = path + '.' + randomBytes(12).toString('hex') + '.tmp';
+    const file = await open(temp, 'wx', 0o600);
+    try {
+        try {
+            await file.writeFile(data, 'utf8');
+            await file.sync();
+        } finally {
+            await file.close();
+        }
+        await rename(temp, path);
+    } catch (error) {
+        await unlink(temp).catch(() => undefined);
+        throw error;
+    }
+}
 
 export class KeychainManager {
     private keysFilePath: string;
@@ -53,8 +72,31 @@ export class KeychainManager {
         if (!create) return null;
         await this.ensureKeysDir();
         const secret = randomBytes(32).toString('base64');
-        await writeFile(path, secret, { encoding: 'utf-8', mode: 0o600 });
+        await replaceSecret(path, secret);
         return secret;
+    }
+
+    // Serialize read-modify-write across CLI processes, including first master key creation.
+    // Never steal a slow writer's lock or overwrite an undecryptable store.
+    private async withStoreLock<T>(operation: () => Promise<T>): Promise<T> {
+        await this.ensureKeysDir();
+        const lock = this.keysFilePath + '.lock';
+        const deadline = Date.now() + 5000;
+        for (;;) {
+            try {
+                await mkdir(lock, { mode: 0o700 });
+                break;
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+                if (Date.now() >= deadline) throw new Error('Credential store busy. Check ~/.ownkey/keys.enc.lock before retrying.');
+                await sleep(50);
+            }
+        }
+        try {
+            return await operation();
+        } finally {
+            await rmdir(lock);
+        }
     }
 
     async setApiKey(provider: AIProvider, apiKey: string): Promise<void> {
@@ -72,14 +114,15 @@ export class KeychainManager {
         }
 
         // Fallback to encrypted file
-        await this.ensureKeysDir();
-        const keys = await this.loadKeysFromFile();
-        keys[provider] = apiKey;
-        await this.saveKeysToFile(keys);
+        await this.withStoreLock(async () => {
+            const keys = await this.loadKeysFromFile();
+            keys[provider] = apiKey;
+            await this.saveKeysToFile(keys);
+        });
         logger.verbose(`Stored ${provider} API key in encrypted file`);
     }
 
-    async getApiKey(provider: AIProvider): Promise<string | null> {
+    async getApiKey(provider: AIProvider, options: { readOnly?: boolean } = {}): Promise<string | null> {
         const accountName = `${provider}-api-key`;
 
         if (this.useKeychain) {
@@ -96,7 +139,7 @@ export class KeychainManager {
         }
 
         // Fallback to encrypted file
-        const keys = await this.loadKeysFromFile();
+        const keys = await this.loadKeysFromFile(!options.readOnly);
         const key = keys[provider] || null;
         if (key) {
             logger.verbose(`Retrieved ${provider} API key from encrypted file`);
@@ -117,13 +160,15 @@ export class KeychainManager {
         }
 
         // Also delete from file
-        const keys = await this.loadKeysFromFile();
-        delete keys[provider];
-        await this.saveKeysToFile(keys);
+        await this.withStoreLock(async () => {
+            const keys = await this.loadKeysFromFile();
+            delete keys[provider];
+            await this.saveKeysToFile(keys);
+        });
         logger.verbose(`Deleted ${provider} API key from encrypted file`);
     }
 
-    private async loadKeysFromFile(): Promise<Record<string, string>> {
+    private async loadKeysFromFile(migrate = false): Promise<Record<string, string>> {
         if (!existsSync(this.keysFilePath)) {
             // Try plain JSON file for testing
             const plainPath = this.keysFilePath.replace('.enc', '.json');
@@ -148,24 +193,33 @@ export class KeychainManager {
                 // fall through to legacy format
             }
         }
+        let keys: Record<string, string>;
         try {
-            const keys = JSON.parse(await Encryption.decrypt(encryptedData, LEGACY_PASSWORD));
-            // Migrate from the fixed legacy password to a per-install secret.
-            await this.saveKeysToFile(keys);
-            logger.verbose('Migrated keys file to per-install encryption');
-            return keys;
+            keys = JSON.parse(await Encryption.decrypt(encryptedData, LEGACY_PASSWORD));
         } catch {
-            logger.warn('Could not decrypt ~/.ownkey/keys.enc; run ownkey config to store your key again');
-            return {};
+            throw new Error('Cannot decrypt ~/.ownkey/keys.enc. Restore the matching master.key before updating credentials.');
         }
+        if (migrate) {
+            try {
+                return await this.withStoreLock(async () => {
+                    // A set/delete may have completed while the legacy contents were decrypting.
+                    if (await readFile(this.keysFilePath, 'utf8') !== encryptedData) return this.loadKeysFromFile();
+                    await this.saveKeysToFile(keys);
+                    return keys;
+                });
+            } catch {
+                logger.warn('Credential upgrade deferred. Rechecking the current store.');
+                return this.loadKeysFromFile();
+            }
+        }
+        return keys;
     }
 
     private async saveKeysToFile(keys: Record<string, string>): Promise<void> {
         await this.ensureKeysDir();
         const master = (await this.getMasterKey(true)) as string;
         const encrypted = await Encryption.encrypt(JSON.stringify(keys), master);
-        await writeFile(this.keysFilePath, encrypted, { encoding: 'utf-8', mode: 0o600 });
-        await chmod(this.keysFilePath, 0o600).catch(() => undefined);
+        await replaceSecret(this.keysFilePath, encrypted);
     }
 }
 

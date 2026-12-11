@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { vi, describe, it, expect } from 'vitest';
 import { AIProvider } from '../../src/ai/provider';
 import { meetsSeverity, parseSeverity } from '../../src/utils/severity';
 import { DatabaseClient } from '../../src/db/client';
@@ -79,6 +79,7 @@ import { OllamaProvider as RetryOllama } from '../../src/ai/ollama';
 
 describe('Ollama empty replies', () => {
     it('asks again when the model returns nothing', async () => {
+        vi.stubEnv('OLLAMA_API_KEY', '');
         let calls = 0;
         const server = http.createServer((req, res) => {
             req.resume();
@@ -94,5 +95,6 @@ describe('Ollama empty replies', () => {
         expect(await p.chat('s', [{ role: 'user', content: 'u' }])).toBe('[]');
         expect(calls).toBe(2);
         server.close();
+        vi.unstubAllEnvs();
     });
 });

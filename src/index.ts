@@ -7,6 +7,7 @@ import { createRequire } from 'module';
 
 // Import commands
 import { configCommand } from './commands/config.js';
+import { doctorCommand } from './commands/doctor.js';
 import { scanCommand } from './commands/scan.js';
 import { suggestCommand } from './commands/suggest.js';
 import { applyCommand } from './commands/apply.js';
@@ -30,6 +31,7 @@ program.option('--quiet', 'Suppress non-essential output');
 
 // Commands
 program.addCommand(configCommand);
+program.addCommand(doctorCommand);
 program.addCommand(scanCommand);
 program.addCommand(suggestCommand);
 program.addCommand(reviewCommand);
@@ -42,7 +44,9 @@ program.addCommand(prCommand);
 // Note: the hook is registered on the root program, so `thisCommand` is always the
 // root. The command actually being run is the second argument (`actionCommand`).
 program.hook('preAction', async (thisCommand, actionCommand) => {
-    await logger.init();
+    const doctor = actionCommand.name() === 'doctor';
+    await logger.init(!doctor);
+    if (doctor) logger.useStderr();
 
     // Global flags live on the root program
     const opts = thisCommand.opts();
@@ -56,7 +60,7 @@ program.hook('preAction', async (thisCommand, actionCommand) => {
     }
 
     // `config` must always run, even with no configuration yet; it never needs the database.
-    if (actionCommand.name() === 'config') {
+    if (doctor || actionCommand.name() === 'config') {
         return;
     }
 

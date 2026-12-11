@@ -150,7 +150,7 @@ export class ConfigManager {
         }
     }
 
-    async getApiKey(provider?: AIProvider): Promise<string | null> {
+    async getApiKey(provider?: AIProvider, options: { readOnly?: boolean } = {}): Promise<string | null> {
         const config = await this.load();
         const targetProvider = provider || config.activeProvider;
 
@@ -158,7 +158,7 @@ export class ConfigManager {
             return null;
         }
 
-        return await keychainManager.getApiKey(targetProvider);
+        return await keychainManager.getApiKey(targetProvider, options);
     }
 
     async validate(): Promise<{ valid: boolean; errors: string[] }> {

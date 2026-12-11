@@ -7,6 +7,8 @@ import { existsSync } from 'fs';
 
 class Logger {
     private level: LogLevel = 'normal';
+    // Module initialization may log before the CLI has selected a command.
+    private fileLogging = false;
     private logDir: string;
     private logFile: string;
 
@@ -16,7 +18,9 @@ class Logger {
         this.logFile = join(this.logDir, `ownkey-${date}.log`);
     }
 
-    async init(): Promise<void> {
+    async init(fileLogging = true): Promise<void> {
+        this.fileLogging = fileLogging;
+        if (!fileLogging) return;
         if (!existsSync(this.logDir)) {
             await mkdir(this.logDir, { recursive: true });
         }
@@ -45,6 +49,7 @@ class Logger {
     }
 
     private async writeToFile(message: string, level: string): Promise<void> {
+        if (!this.fileLogging) return;
         try {
             const timestamp = new Date().toISOString();
             const logEntry = JSON.stringify({ timestamp, level, message }) + '\n';
