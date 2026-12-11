@@ -1,0 +1,35 @@
+name: Limited review pilot
+on:
+  push:
+    branches: [benchmark/limited-pilot-07]
+permissions:
+  contents: read
+jobs:
+  pilot:
+    if: github.run_attempt == '1' && github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        reviewer: [coderabbit, gemini]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: matrix.reviewer == 'gemini'
+        run: npm ci && npm run build
+      - if: matrix.reviewer == 'coderabbit'
+        run: npm install --prefix "$RUNNER_TEMP/cli" coderabbit@0.9.8
+      - run: python3 benchmarks/pilot/run.py prepare
+      - if: matrix.reviewer == 'coderabbit'
+        run: python3 benchmarks/pilot/run.py coderabbit
+        env:
+          CODERABBIT_API_KEY: ${{ secrets.CODERABBIT_API_KEY }}
+      - if: matrix.reviewer == 'gemini'
+        run: python3 benchmarks/pilot/run.py gemini
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY || secrets.GOOGLE_GEMINI_API_KEY || secrets.GOOGLE_AI_API_KEY }}
