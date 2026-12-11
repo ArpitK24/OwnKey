@@ -97,7 +97,8 @@ async function verify(command: string, cwd: string, backupId?: string): Promise<
         return true;
     }
     if (backupId) {
-        await rollbackBackup(backupId);
+        await rollbackBackup(backupId, undefined, 'verification');
+        console.log(chalk.gray(`  Any files modified during verification were saved under ~/.ownkey/backups/${backupId}/verification/`));
         console.log(chalk.red(`  ✗ Verify failed (exit ${run.status ?? run.signal}); change reverted\n`));
     } else {
         console.log(chalk.red(`  ✗ Verify failed (exit ${run.status ?? run.signal}); no backup to revert\n`));

@@ -121,7 +121,7 @@ export class BackupManager {
     /**
      * Restore files from a backup
      */
-    async restore(backupId: string, files?: string[], force = false): Promise<void> {
+    async restore(backupId: string, files?: string[], mode: boolean | 'verification' = false): Promise<void> {
         const metadata = await this.getBackupMetadata(backupId);
         if (!metadata) {
             throw new Error(`Backup not found: ${backupId}`);
@@ -135,7 +135,7 @@ export class BackupManager {
         // Check the whole backup before changing anything, including files undo removes.
         const created = files ? [] : metadata.created ?? [];
         const unchanged = new Set<string>();
-        if (!force) {
+        if (mode !== true) {
             for (const file of [...(files ?? metadata.files), ...created]) {
                 const expected = metadata.appliedHashes?.[file];
                 if (!expected) throw new Error(`Cannot verify older backup for ${file}. Check your changes before using --force.`);
@@ -145,6 +145,7 @@ export class BackupManager {
                     return null;
                 });
                 if (!stat && created.includes(file)) continue;
+                if (mode === 'verification' && !stat) continue;
                 const current = stat?.isFile() ? await readFile(path) : undefined;
                 if (current && !created.includes(file) && current.equals(await readFile(join(storeDir, file)))) {
                     // A previous attempt may have restored this path before being interrupted.
@@ -152,6 +153,14 @@ export class BackupManager {
                     continue;
                 }
                 if (!current || createHash('sha256').update(current).digest('hex') !== expected) {
+                    if (mode === 'verification' && current) {
+                        // A formatter or a concurrent edit may have changed this file.
+                        // Preserve those bytes before automatically reverting the failed apply.
+                        const recovery = join(backupPath, 'verification', file);
+                        await mkdir(dirname(recovery), { recursive: true });
+                        await writeFile(recovery, current, { flag: 'wx', mode: 0o600 });
+                        continue;
+                    }
                     throw new Error(`Changed since apply: ${file}. Save your edits before undoing this backup.`);
                 }
             }

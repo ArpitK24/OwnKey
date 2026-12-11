@@ -162,6 +162,14 @@ describe('ownkey review', () => {
         expect(failed.out).toContain('reverted');
         expect(readFileSync(join(repo, 'src', 'total.js'), 'utf-8')).toBe(BUGGY);
 
+        const command = `node -e "require('fs').appendFileSync('src/total.js','// formatter');process.exit(3)"`;
+        const modified = await ownkey(['apply', '--all', '--auto', '--verify', command], { home, cwd: repo });
+        expect(modified.code).toBe(1);
+        expect(modified.out).toContain('change reverted');
+        expect(readFileSync(join(repo, 'src', 'total.js'), 'utf-8')).toBe(BUGGY);
+        const id = modified.out.match(/ownkey undo ([^ )]+)/)![1];
+        expect(readFileSync(join(home, '.ownkey', 'backups', id, 'verification', 'src', 'total.js'), 'utf8')).toBe(CLEAN + '// formatter');
+
         const passed = await ownkey(['apply', '--all', '--auto', '--verify', 'node -e "process.exit(0)"'], { home, cwd: repo });
         expect(passed.code).toBe(0);
         expect(readFileSync(join(repo, 'src', 'total.js'), 'utf-8')).toBe(CLEAN);

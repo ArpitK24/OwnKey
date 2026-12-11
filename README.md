@@ -453,7 +453,7 @@ ownkey config --provider openai \
 2. The diff is shown and you confirm (skipped with `--auto`, not available without a terminal unless `--auto` is set).
 3. A backup of every affected file is written to `~/.ownkey/backups`.
 4. Changes are written, preserving the file's line endings. New files proposed by the model are created.
-5. With `--verify`, your command runs in the project. If it exits non-zero, the backup is restored immediately.
+5. With `--verify`, your command runs in the project. If it exits non-zero, OwnKey restores the backup. For files touched by the apply, it saves any differing regular-file contents under `~/.ownkey/backups/<backup-id>/verification/` before reverting. This includes concurrent edits. Changes outside the apply are left alone.
 6. The suggestion is marked applied, so it cannot be applied twice by accident.
 
 `ownkey undo` reverses step 4 exactly, including removing files that the apply created.
