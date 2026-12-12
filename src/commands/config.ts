@@ -1,7 +1,6 @@
 import { Command } from 'commander';
 import inquirer from 'inquirer';
 import { configManager } from '../config/manager.js';
-import { keychainManager } from '../config/keychain.js';
 import { logger } from '../utils/logger.js';
 import { AIProvider, AI_PROVIDERS, Config } from '../types/index.js';
 import { OllamaProvider } from '../ai/ollama.js';
@@ -92,13 +91,16 @@ async function handleReset(skipConfirm: boolean): Promise<void> {
     if (!skipConfirm) {
         if (!process.stdin.isTTY) fail('Add --yes to reset without a prompt');
         const { confirm } = await inquirer.prompt([
-            { type: 'confirm', name: 'confirm', message: 'Reset configuration to defaults?', default: false },
+            { type: 'confirm', name: 'confirm', message: 'Reset configuration and delete stored provider keys?', default: false },
         ]);
         if (!confirm) return;
     }
-    await configManager.reset();
-    for (const p of AI_PROVIDERS) await keychainManager.deleteApiKey(p).catch(() => undefined);
-    logger.success('Configuration and stored API keys reset');
+    const checkedKeychain = await configManager.reset();
+    if (checkedKeychain) {
+        logger.success('Settings and keys for this home reset. Shared legacy keychain entries are preserved.');
+    } else {
+        logger.warn('Configuration and file-backed keys reset. OS keychain unchecked. Run reset with keychain access to clear any remaining keys.');
+    }
 }
 
 async function handleFlagBasedConfig(options: any): Promise<void> {
@@ -266,7 +268,7 @@ async function runInteractiveWizard(): Promise<void> {
                     message: 'Base URL (leave empty for api.openai.com, or any OpenAI-compatible API):',
                 },
             ]));
-            endpoint = endpoint?.trim() || undefined;
+            endpoint = endpoint?.trim() || 'https://api.openai.com/v1';
         }
         ({ model } = await inquirer.prompt([
             {

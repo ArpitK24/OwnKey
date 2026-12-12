@@ -366,8 +366,12 @@ Outside an interactive terminal (pipes, scripts, CI), or with `OWNKEY_NO_UI=1` s
 | `--endpoint <url>` | Ollama server URL, or an OpenAI-compatible base URL with `--provider openai`. |
 | `--database-url <url>` | Optional Postgres connection string for shared history. |
 | `--no-database` | Remove the database and use local storage only. |
-| `--reset` | Reset configuration to defaults. |
+| `--reset` | Clear stored provider keys and reset configuration to defaults. |
 | `-y, --yes` | Skip confirmation prompts. |
+
+When switching OpenAI-compatible endpoints, pass `--api-key` with the key for the new endpoint. OwnKey stores new OpenAI-compatible keys by endpoint. Keys from older versions continue to work with the existing configuration. After saving a versioned OpenAI, Gemini or Anthropic key, older CLIs see no active provider. Upgrade all clients before changing shared settings. A review that encounters a retired key retries once with the current settings and key together. For rollback, restore a matching backup of the configuration and credentials.
+
+Reset publishes defaults before deleting credentials. If cleanup fails, retry `ownkey config --reset` after resolving the reported error. When the OS keychain is unavailable or `OWNKEY_NO_KEYCHAIN=1` is set, reset clears file-backed credentials only. Run reset with keychain access to clear entries owned by this home. New native entries are scoped to the home directory. Legacy entries can be shared, so reset preserves them and disables their automatic reuse in this home. Remove obsolete shared entries through the OS keychain after checking other installations.
 
 #### `ownkey doctor [path]`
 
@@ -503,7 +507,7 @@ ownkey config --provider openai \
 | `~/.ownkey/storage/` | Suggestions, kept for 7 days and capped at 100 per project. |
 | `~/.ownkey/backups/` | File backups created by `apply`. |
 
-File-backed credential updates use a temporary file and an exclusive lock. If a process is killed during an update, reads remain available. If updates repeatedly report a busy store, first verify that all OwnKey processes have stopped. Only then remove the empty `~/.ownkey/keys.enc.lock` directory and retry. Keep `keys.enc` and `master.key` together.
+File-backed credential updates use a temporary file and an exclusive lock. The next writer can recover a lock when its owner marker identifies a local process that has exited. Live, unknown and foreign owners keep their locks. For an empty legacy lock, first verify that all OwnKey writers have stopped, then remove the empty `~/.ownkey/keys.enc.lock` directory and retry. Keep `keys.enc` and `master.key` together.
 
 OwnKey has no telemetry and no OwnKey-operated servers. The only network traffic is to the model provider you configured and, if you enabled it, your own database. With Ollama, analysis is fully local.
 

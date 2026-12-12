@@ -16,14 +16,13 @@ export class AIProviderFactory {
      * Create an AI provider instance based on configuration
      */
     static async createProvider(overrides: { model?: string } = {}): Promise<AIProvider> {
-        const config = await configManager.load();
+        const { config, apiKey } = await configManager.providerSnapshot();
 
         if (!config.activeProvider) {
             throw new ConfigError('No active AI provider configured. Run: ownkey config');
         }
 
         const provider = config.activeProvider;
-        const apiKey = await configManager.getApiKey(provider);
 
         logger.verbose(`Creating ${provider} provider...`);
 

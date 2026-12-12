@@ -35,6 +35,8 @@ export interface Config {
             model?: string;
             /** OpenAI-compatible base URL (e.g. https://openrouter.ai/api/v1) */
             endpoint?: string;
+            /** Credential is stored under this endpoint rather than the legacy provider slot. */
+            endpointScopedKey?: boolean;
         };
         anthropic?: {
             model?: string;
@@ -47,6 +49,10 @@ export interface Config {
             model?: string;
         };
     };
+    /** A fresh identifier lets the config rename commit a key rotation. */
+    keyVersions?: Partial<Record<AIProvider, string>>;
+    /** After reset, do not reattach shared pre-versioning credentials. */
+    ignoreLegacyKeys?: boolean;
     activeProvider?: AIProvider;
     defaults: {
         maxFileSize: string;

@@ -4,7 +4,7 @@ import { join } from 'path';
 import { makeHome } from '../helpers/cli';
 import { Encryption } from '../../src/utils/encryption';
 
-const state = vi.hoisted(() => ({ home: '', interrupt: false }));
+const state = vi.hoisted(() => ({ home: '', interrupt: '' }));
 vi.mock('os', async importOriginal => ({
     ...await importOriginal<typeof import('os')>(), homedir: () => state.home,
 }));
@@ -13,7 +13,7 @@ vi.mock('fs/promises', async importOriginal => {
     return {
         ...fs,
         rename: async (from: string, to: string) => {
-            if (state.interrupt && to.endsWith('keys.enc')) throw new Error('Simulated interruption');
+            if (state.interrupt && to.endsWith(state.interrupt)) throw new Error('Simulated interruption');
             await fs.rename(from, to);
         },
     };
@@ -26,7 +26,7 @@ let store: import('../../src/config/keychain').KeychainManager;
 beforeEach(async () => {
     vi.stubEnv('OWNKEY_NO_KEYCHAIN', '1');
     state.home = makeHome();
-    state.interrupt = false;
+    state.interrupt = '';
     dir = join(state.home, '.ownkey');
     mkdirSync(dir);
     path = join(dir, 'keys.enc');
@@ -38,7 +38,7 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 it('retains the last valid encrypted store when replacing it fails', async () => {
     await store.setApiKey('openai', 'original');
     const before = readFileSync(path);
-    state.interrupt = true;
+    state.interrupt = 'keys.enc';
     await expect(store.setApiKey('openai', 'updated')).rejects.toThrow('interruption');
     expect(readFileSync(path)).toEqual(before);
     expect(await store.getApiKey('openai')).toBe('original');
@@ -80,4 +80,142 @@ it('rechecks legacy data when an update and deletion finish before migration', a
     });
     expect(await store.getApiKey('openai')).toBe('updated');
     expect(await store.getApiKey('gemini')).toBeNull();
+});
+
+it('keeps OpenAI keys paired with their endpoints through failed writes and config changes', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const manager = new ConfigManager(store);
+    const first = 'https://first.example/v1';
+    const second = 'https://second.example/v1';
+    await store.setApiKey('openai', 'legacy-key');
+    await manager.save({ ...await manager.load(), activeProvider: 'openai', providers: { openai: { endpoint: first } } });
+    expect(await manager.getApiKey()).toBe('legacy-key');
+    const configPath = join(dir, 'config.json');
+    const before = readFileSync(configPath, 'utf8');
+    const previousConfig = await manager.load();
+
+    await expect(manager.setProvider('openai', undefined, undefined, second)).rejects.toThrow('--api-key');
+    state.interrupt = 'keys.enc';
+    await expect(manager.setProvider('openai', 'replacement', undefined, second)).rejects.toThrow('interruption');
+    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect((await manager.load()).providers.openai?.endpoint).toBe(first);
+    expect(await new ConfigManager(store).getApiKey()).toBe('legacy-key');
+
+    state.interrupt = 'config.json';
+    await expect(manager.setProvider('openai', 'replacement', undefined, second)).rejects.toThrow('Failed to save configuration');
+    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(await new ConfigManager(store).getApiKey()).toBe('legacy-key');
+
+    state.interrupt = '';
+    await manager.setProvider('openai', 'replacement', undefined, second);
+    expect((await manager.load()).providers.openai?.endpoint).toBe(second);
+    expect(await new ConfigManager(store).getApiKey()).toBe('replacement');
+    const legacyEndpoint = JSON.parse(readFileSync(configPath, 'utf8')).providers.openai.endpoint;
+    expect(new URL(legacyEndpoint).protocol).toBe('ownkey:');
+    expect((await new ConfigManager(store).load()).providers.openai?.endpoint).toBe(second);
+    expect(await manager.getApiKey('openai', { config: previousConfig })).toBe('legacy-key');
+
+    await manager.reset();
+    expect(await store.getApiKey('openai')).toBeNull();
+    expect(readdirSync(dir)).toEqual(['config.json']);
+});
+
+it.each(['openai', 'gemini', 'anthropic'] as const)('retains the active %s key when a rotation fails to publish', async provider => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const manager = new ConfigManager(store);
+    await manager.setProvider(provider, 'old');
+    state.interrupt = 'config.json';
+    await expect(manager.setProvider(provider, 'new')).rejects.toThrow('Failed to save configuration');
+    expect(await new ConfigManager(store).getApiKey()).toBe('old');
+    state.interrupt = '';
+    await manager.setProvider(provider, 'new');
+    expect(await new ConfigManager(store).getApiKey()).toBe('new');
+});
+
+it('preserves keys when reset cannot publish defaults', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const manager = new ConfigManager(store);
+    await manager.setProvider('gemini', 'original');
+    state.interrupt = 'config.json';
+    await expect(manager.reset()).rejects.toThrow('Failed to save configuration');
+    expect(await new ConfigManager(store).getApiKey()).toBe('original');
+});
+
+it('reports a partial reset and supports retry after a cleanup error', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const manager = new ConfigManager(store);
+    await manager.setProvider('gemini', 'original');
+    const { unlinkSync, rmdirSync } = await import('fs');
+    unlinkSync(path);
+    mkdirSync(path);
+    await expect(manager.reset()).rejects.toThrow('Settings reset. Credential cleanup was interrupted');
+    expect((await new ConfigManager(store).load()).activeProvider).toBeUndefined();
+    rmdirSync(path);
+    expect(await manager.reset()).toBe(false);
+    expect(readdirSync(dir)).toEqual(['config.json']);
+});
+
+it('serializes reset behind a setup paused just before publishing settings', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const setup = new ConfigManager(store);
+    const reset = new ConfigManager(store);
+    let resume!: () => void;
+    let ready!: () => void;
+    const paused = new Promise<void>(resolve => { ready = resolve; });
+    const released = new Promise<void>(resolve => { resume = resolve; });
+    const save = setup.save.bind(setup);
+    vi.spyOn(setup, 'save').mockImplementationOnce(async config => {
+        ready();
+        await released;
+        return save(config);
+    });
+    const setting = setup.setProvider('openai', 'staged');
+    await paused;
+    const resetting = reset.reset();
+    try {
+        expect(existsSync(path + '.lock')).toBe(true);
+    } finally {
+        resume();
+    }
+    await Promise.all([setting, resetting]);
+    expect((await new ConfigManager(store).load()).activeProvider).toBeUndefined();
+    expect(readdirSync(dir)).toEqual(['config.json']);
+});
+
+it.each(['gemini', 'anthropic'] as const)('blocks old clients from selecting a legacy %s account after rotation', async provider => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const manager = new ConfigManager(store);
+    await store.setApiKey(provider, 'legacy');
+    await manager.setProvider(provider, 'replacement');
+    const disk = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
+    expect(disk.activeProvider).toBeUndefined();
+    expect(await new ConfigManager(store).getApiKey()).toBe('replacement');
+});
+
+it('refreshes endpoint and key together when a review holds a retired version', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const reader = new ConfigManager(store);
+    const writer = new ConfigManager(store);
+    await writer.setProvider('openai', 'first', 'model-a', 'https://first.example');
+    await reader.load();
+    await writer.setProvider('openai', 'second', 'model-b', 'https://second.example');
+    const { config, apiKey } = await reader.providerSnapshot();
+    expect(config.providers.openai?.endpoint).toBe('https://second.example');
+    expect(apiKey).toBe('second');
+    await writer.setProvider('openai', 'third');
+    expect((await reader.providerSnapshot()).apiKey).toBe('third');
+});
+
+it('keeps a live writer protected while another client waits for its lock', async () => {
+    const { KeychainManager } = await import('../../src/config/keychain');
+    const other = new KeychainManager();
+    let running = false;
+    let contender: Promise<void> | undefined;
+    await store.withStoreLock(async () => {
+        contender = other.withStoreLock(async () => { running = true; });
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(running).toBe(false);
+    });
+    await contender;
+    expect(running).toBe(true);
 });
