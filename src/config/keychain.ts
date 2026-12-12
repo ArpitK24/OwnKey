@@ -1,4 +1,4 @@
-import { AIProvider } from '../types/index.js';
+import { AIProvider, AI_PROVIDERS } from '../types/index.js';
 import { readFile, mkdir, unlink, rmdir, readdir } from 'fs/promises';
 import { setTimeout as sleep } from 'timers/promises';
 import { createHash, randomBytes } from 'crypto';
@@ -9,6 +9,11 @@ import { logger } from '../utils/logger.js';
 import { replaceFile } from '../utils/replace-file.js';
 import { Encryption } from '../utils/encryption.js';
 import { KEYS_FILE, CONFIG_DIR } from './defaults.js';
+
+export function validCredentialSlots(values: unknown): values is CredentialSlot[] {
+    return Array.isArray(values) && values.every(value => typeof value === 'string' &&
+        /^(openai|gemini|anthropic|ollama)(:[a-f0-9]{64})?$/.test(value));
+}
 
 // Try to use keytar, but fallback gracefully if not available
 // Set OWNKEY_NO_KEYCHAIN=1 to force file storage (CI, containers, tests).
@@ -92,7 +97,9 @@ async function recoverDeadOwner(lock: string): Promise<boolean> {
 }
 
 export class KeychainManager {
-    private keysFilePath: string;
+    readonly settingsDirectory: string;
+    private readonly originalDirectory: string;
+    private readonly keysFilePath: string;
     private useKeychain: boolean;
     private readonly accountPrefix: string;
     private readonly previousPrefix: string;
@@ -102,11 +109,19 @@ export class KeychainManager {
         const home = homedir();
         const dir = join(home, CONFIG_DIR);
         const physical = physicalDirectory(dir);
+        this.settingsDirectory = physical;
+        this.originalDirectory = dir;
         this.keysFilePath = join(physical, KEYS_FILE);
         this.accountIndex = join(physical, 'native-accounts.json');
         this.useKeychain = keytar !== null;
         this.accountPrefix = createHash('sha256').update(this.keysFilePath).digest('hex') + ':';
         this.previousPrefix = createHash('sha256').update(join(dir, KEYS_FILE)).digest('hex') + ':';
+    }
+
+    // Only consult a legacy alias while it still identifies this installation.
+    private get usePreviousPrefix(): boolean {
+        return this.previousPrefix !== this.accountPrefix &&
+            physicalDirectory(this.originalDirectory) === this.settingsDirectory;
     }
 
     private async ensureKeysDir(): Promise<void> {
@@ -180,15 +195,16 @@ export class KeychainManager {
     private async slots(): Promise<Set<string>> {
         if (!existsSync(this.accountIndex)) return new Set();
         const values: unknown = JSON.parse(await readFile(this.accountIndex, 'utf8'));
-        if (!Array.isArray(values) || values.some(value => typeof value !== 'string' ||
-            !/^(openai|gemini|anthropic|ollama)(:[a-f0-9]{64})?$/.test(value))) {
+        if (!validCredentialSlots(values)) {
             throw new Error('Invalid native account index.');
         }
         return new Set(values);
     }
 
     private async remember(slots: CredentialSlot[]): Promise<void> {
-        if (!keytar || !slots.length) return;
+        if (!slots.length) return;
+        if (!validCredentialSlots(slots)) throw new Error('Invalid native credential identifier.');
+        // Persist outstanding identifiers even if this process has no keychain access.
         const known = await this.slots();
         const before = known.size;
         for (const slot of slots) known.add(slot);
@@ -196,7 +212,7 @@ export class KeychainManager {
     }
 
     private async deleteNative(slot: string): Promise<void> {
-        for (const prefix of new Set([this.accountPrefix, this.previousPrefix])) {
+        for (const prefix of this.usePreviousPrefix ? [this.accountPrefix, this.previousPrefix] : [this.accountPrefix]) {
             const account = `${prefix}${slot}-api-key`;
             const deleted = await keytar.deletePassword(SERVICE_NAME, account);
             if (!deleted && await keytar.getPassword(SERVICE_NAME, account)) {
@@ -234,7 +250,7 @@ export class KeychainManager {
             try {
                 // Unprefixed accounts from earlier releases may be shared across homes.
                 const key = await keytar.getPassword(SERVICE_NAME, accountName)
-                    ?? (this.previousPrefix !== this.accountPrefix
+                    ?? (this.usePreviousPrefix
                         ? await keytar.getPassword(SERVICE_NAME, `${this.previousPrefix}${provider}-api-key`) : null)
                     ?? await keytar.getPassword(SERVICE_NAME, `${provider}-api-key`);
                 if (key) {
@@ -277,6 +293,8 @@ export class KeychainManager {
     private async clear(): Promise<boolean> {
         if (keytar) {
             const known = await this.slots();
+            // Before the index, provider-wide accounts used predictable home-prefixed names.
+            for (const provider of AI_PROVIDERS) known.add(provider);
             for (const slot of known) await this.deleteNative(slot);
             await unlinkIfPresent(this.accountIndex);
         }

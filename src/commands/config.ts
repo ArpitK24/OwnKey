@@ -106,7 +106,7 @@ async function handleReset(skipConfirm: boolean): Promise<void> {
 
 function reportReset(checkedKeychain: boolean): void {
     if (checkedKeychain) {
-        logger.success('Settings and keys for this home reset. Shared legacy keychain entries are preserved.');
+        logger.success('Settings reset and known keys for this home cleared. Shared legacy keychain entries are preserved.');
     } else {
         logger.warn('Configuration and file-backed keys reset. OS keychain unchecked. Run ownkey config --resume-reset with keychain access before configuring another provider.');
     }

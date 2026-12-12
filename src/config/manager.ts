@@ -4,10 +4,9 @@ import { Config, ConfigError, AIProvider, AI_PROVIDERS } from '../types/index.js
 import { readFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join } from 'path';
-import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
-import { keychainManager, type CredentialSlot } from './keychain.js';
-import { DEFAULT_CONFIG, CONFIG_DIR, CONFIG_FILE } from './defaults.js';
+import { keychainManager, validCredentialSlots, type CredentialSlot } from './keychain.js';
+import { DEFAULT_CONFIG, CONFIG_FILE } from './defaults.js';
 
 function openAIEndpoint(endpoint?: string): string {
     return (endpoint || 'https://api.openai.com/v1').replace(/\/+$/, '');
@@ -57,11 +56,11 @@ export class ConfigManager {
     private config: Config | null = null;
 
     constructor(private readonly keys = keychainManager) {
-        this.configPath = join(homedir(), CONFIG_DIR, CONFIG_FILE);
+        this.configPath = join(keys.settingsDirectory, CONFIG_FILE);
     }
 
     async ensureConfigDir(): Promise<void> {
-        const dir = join(homedir(), CONFIG_DIR);
+        const dir = this.keys.settingsDirectory;
         if (!existsSync(dir)) {
             await mkdir(dir, { recursive: true });
             logger.verbose(`Created config directory: ${dir}`);
@@ -86,18 +85,24 @@ export class ConfigManager {
         try {
             const content = await readFile(this.configPath, 'utf-8');
             const loaded = JSON.parse(content);
+            if (!loaded || typeof loaded !== 'object' || Array.isArray(loaded) ||
+                (loaded.pendingReset !== undefined && !validCredentialSlots(loaded.pendingReset)) ||
+                (loaded.keyVersions && Object.values(loaded.keyVersions).some(v => typeof v !== 'string')) ||
+                (loaded.providers?.openai?.endpoint != null && typeof loaded.providers.openai.endpoint !== 'string')) {
+                throw new SyntaxError('Invalid credential settings');
+            }
 
             if (loaded.versionedProvider) {
                 if (!AI_PROVIDERS.includes(loaded.versionedProvider) || !loaded.keyVersions?.[loaded.versionedProvider]) {
-                    throw new Error('Incomplete versioned provider configuration');
+                    throw new SyntaxError('Incomplete versioned provider configuration');
                 }
                 loaded.activeProvider ??= loaded.versionedProvider;
                 delete loaded.versionedProvider;
             }
             const openai = loaded.providers?.openai;
             if (openai?.endpoint === SCOPED_ENDPOINT) {
-                if (!openai.scopedEndpoint || !(loaded.keyVersions?.openai || openai.endpointScopedKey)) {
-                    throw new Error('Incomplete OpenAI endpoint configuration');
+                if (typeof openai.scopedEndpoint !== 'string' || !openai.scopedEndpoint || !(loaded.keyVersions?.openai || openai.endpointScopedKey)) {
+                    throw new SyntaxError('Incomplete OpenAI endpoint configuration');
                 }
                 openai.endpoint = openai.scopedEndpoint;
                 delete openai.scopedEndpoint;
@@ -140,11 +145,12 @@ export class ConfigManager {
     // A database update also replaces config.json. Reload inside the same lock
     // so it cannot restore a stale provider selection after setup or reset.
     private async changeSettings(change: (config: Config) => void): Promise<void> {
-        await this.keys.withStoreLock(async () => {
+        await this.keys.withStoreLock(async store => {
             this.config = null;
             const config = structuredClone(await this.load());
-            delete config.pendingReset;
+            await store.remember(config.pendingReset ?? []);
             change(config);
+            delete config.pendingReset;
             await this.save(config);
         });
     }
@@ -205,6 +211,8 @@ export class ConfigManager {
             }
 
             const config: Config = { ...current, activeProvider: provider, providers: { ...current.providers } };
+            // Transfer the cleanup inventory before cancelling permission to resume.
+            await store.remember(current.pendingReset ?? []);
             delete config.pendingReset;
             config.providers[provider] = {
                 ...current.providers[provider],
@@ -220,6 +228,9 @@ export class ConfigManager {
 
             config.keyVersions = { ...current.keyVersions, [provider]: randomUUID() };
             const slot = credentialSlot(config, provider);
+            const retiring = current.keyVersions?.[provider] || (provider === 'openai' && current.providers.openai?.endpointScopedKey)
+                ? credentialSlot(current, provider) : undefined;
+            if (retiring) await store.remember([retiring]);
             await store.put(slot, apiKey);
             try {
                 await this.save(config);
@@ -227,8 +238,8 @@ export class ConfigManager {
                 await store.remove(slot).catch(() => logger.warn('An unused staged key remains. Check credential storage permissions.'));
                 throw error;
             }
-            if (current.keyVersions?.[provider] || (provider === 'openai' && current.providers.openai?.endpointScopedKey)) {
-                await store.remove(credentialSlot(current, provider)).catch(() => logger.warn('The previous credential could not be removed.'));
+            if (retiring) {
+                await store.remove(retiring).catch(() => logger.warn('The previous credential could not be removed.'));
             }
         });
     }
@@ -308,7 +319,15 @@ export class ConfigManager {
     private async resetCredentials(resume: boolean): Promise<boolean> {
         return this.keys.withStoreLock(async store => {
             this.config = null;
-            const current = await this.load();
+            let current: Config;
+            try {
+                current = await this.load();
+            } catch (error) {
+                // Recovery requires explicit reset. Never infer permission to resume or ignore I/O failures.
+                if (resume || !(error instanceof ConfigError) || !(error.details instanceof SyntaxError)) throw error;
+                logger.warn('Replacing malformed settings. Only known credentials can be cleared.');
+                current = DEFAULT_CONFIG;
+            }
             if (resume && (!current.pendingReset || current.activeProvider || current.databaseUrl || current.keyVersions)) {
                 throw new ConfigError('No pending reset for these settings. Cleanup stopped.');
             }
@@ -318,13 +337,17 @@ export class ConfigManager {
                     (provider === 'openai' && current.providers.openai?.endpointScopedKey));
                 const slots = previous.map(provider => credentialSlot(current, provider));
                 await this.save({ ...structuredClone(DEFAULT_CONFIG), ignoreLegacyKeys: true,
-                    pendingReset: current.pendingReset ?? slots });
+                    pendingReset: [...new Set([...(current.pendingReset ?? []), ...slots])] });
             }
             try {
                 const pending = await this.load();
+                // Keep only slot identifiers independently of the revocable resume marker.
                 await store.remember(pending.pendingReset ?? []);
                 const checked = await store.clear();
-                if (checked) await this.save({ ...structuredClone(DEFAULT_CONFIG), ignoreLegacyKeys: true });
+                if (checked) {
+                    await this.save({ ...structuredClone(DEFAULT_CONFIG), ignoreLegacyKeys: true });
+                    logger.warn('Older untracked accounts may remain. Check the OS keychain for obsolete ownkey-cli entries.');
+                }
                 return checked;
             } catch (error) {
                 throw new ConfigError('Settings reset. Credential cleanup was interrupted. Some keys may have been deleted. Run ownkey config --resume-reset to finish cleanup.', error);

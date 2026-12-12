@@ -35,6 +35,12 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
+function expectOfflineReset() {
+    expect(readdirSync(dir).sort()).toEqual(['config.json', 'native-accounts.json']);
+    const slots = JSON.parse(readFileSync(join(dir, 'native-accounts.json'), 'utf8'));
+    expect(slots).toEqual([expect.stringMatching(/^(openai|gemini):[a-f0-9]{64}$/)]);
+}
+
 it('retains the last valid encrypted store when replacing it fails', async () => {
     await store.setApiKey('openai', 'original');
     const before = readFileSync(path);
@@ -117,7 +123,7 @@ it('keeps OpenAI keys paired with their endpoints through failed writes and conf
 
     await manager.reset();
     expect(await store.getApiKey('openai')).toBeNull();
-    expect(readdirSync(dir)).toEqual(['config.json']);
+    expectOfflineReset();
 });
 
 it.each(['openai', 'gemini', 'anthropic'] as const)('retains the active %s key when a rotation fails to publish', async provider => {
@@ -152,7 +158,7 @@ it('reports a partial reset and supports retry after a cleanup error', async () 
     expect((await new ConfigManager(store).load()).activeProvider).toBeUndefined();
     rmdirSync(path);
     expect(await manager.reset()).toBe(false);
-    expect(readdirSync(dir)).toEqual(['config.json']);
+    expectOfflineReset();
 });
 
 it('serializes reset behind a setup paused just before publishing settings', async () => {
@@ -179,7 +185,7 @@ it('serializes reset behind a setup paused just before publishing settings', asy
     }
     await Promise.all([setting, resetting]);
     expect((await new ConfigManager(store).load()).activeProvider).toBeUndefined();
-    expect(readdirSync(dir)).toEqual(['config.json']);
+    expectOfflineReset();
 });
 
 it.each(['gemini', 'anthropic'] as const)('blocks old clients from selecting a legacy %s account after rotation', async provider => {

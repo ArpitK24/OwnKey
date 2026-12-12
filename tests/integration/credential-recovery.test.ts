@@ -107,3 +107,20 @@ it('resumes a partial cleanup and rejects the same retry after setup changes', a
     expect(readFileSync(join(dir, 'config.json'))).toEqual(settings);
     expect(readFileSync(blocked)).toEqual(keys);
 });
+
+it('only a fresh reset can recover malformed settings', async () => {
+    const home = makeHome();
+    const dir = join(home, '.ownkey');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'config.json');
+    writeFileSync(file, '{broken');
+    writeFileSync(join(dir, 'keys.enc'), 'old');
+    const resume = await ownkey(['config', '--resume-reset'], { home });
+    expect(resume.code).toBe(1);
+    expect(readFileSync(file, 'utf8')).toBe('{broken');
+    expect(existsSync(join(dir, 'keys.enc'))).toBe(true);
+    const reset = await ownkey(['config', '--reset', '--yes'], { home });
+    expect(reset.code, reset.out).toBe(0);
+    expect(JSON.parse(readFileSync(file, 'utf8')).ignoreLegacyKeys).toBe(true);
+    expect(existsSync(join(dir, 'keys.enc'))).toBe(false);
+});

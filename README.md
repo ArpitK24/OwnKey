@@ -366,15 +366,15 @@ Outside an interactive terminal (pipes, scripts, CI), or with `OWNKEY_NO_UI=1` s
 | `--endpoint <url>` | Ollama server URL, or an OpenAI-compatible base URL with `--provider openai`. |
 | `--database-url <url>` | Optional Postgres connection string for shared history. |
 | `--no-database` | Remove the database and use local storage only. |
-| `--reset` | Clear stored provider keys and reset configuration to defaults. |
+| `--reset` | Clear known provider keys and reset configuration to defaults. |
 | `--resume-reset` | Finish interrupted credential cleanup before changing provider or database settings. |
 | `-y, --yes` | Skip confirmation prompts. |
 
 When switching OpenAI-compatible endpoints, pass `--api-key` with the key for the new endpoint. OwnKey stores new OpenAI-compatible keys by endpoint. Keys from older versions continue to work with the existing configuration. After saving a versioned OpenAI, Gemini or Anthropic key, older CLIs see no active provider. Upgrade all clients before changing shared settings. A review rechecks the settings after reading a key and retries up to twice if the key changed. For rollback, restore a matching backup of the configuration and credentials.
 
-Reset saves defaults before deleting credentials. If cleanup fails, resolve the error and run `ownkey config --resume-reset`. Saving provider or database settings cancels the pending cleanup, protecting the new setup. When the OS keychain is unavailable or `OWNKEY_NO_KEYCHAIN=1` is set, reset clears file-backed credentials only. Resume with keychain access before configuring a new provider.
+A confirmed reset can replace malformed settings. It saves defaults before deleting credentials. If cleanup fails, resolve the error and run `ownkey config --resume-reset`. Saving provider or database settings cancels the pending cleanup, protecting the new setup. When the OS keychain is unavailable or `OWNKEY_NO_KEYCHAIN=1` is set, reset clears file-backed credentials only. Resume with keychain access before configuring a new provider. If you reconfigure first, a later confirmed reset can still clean up the recorded accounts and will also clear your new setup.
 
-OwnKey uses the physical settings directory to identify the home, including when accessed through a symlink. For keys saved through a symlink by older releases, use the original path to rotate or reset them. A local index in `~/.ownkey/native-accounts.json` records native account identifiers only. Reset targets individual accounts. Shared legacy entries are preserved and ignored after reset. Remove obsolete shared entries through the OS keychain after checking other installations.
+OwnKey uses the physical settings directory to identify the home, including when accessed through a symlink. For keys saved through a symlink by older releases, use the original path to rotate or reset them. A local index in `~/.ownkey/native-accounts.json` records native account identifiers only. Reset targets individual accounts, including older provider names scoped to this home. Older versioned accounts missing from both settings and the index cannot be verified automatically. Check the OS keychain for obsolete `ownkey-cli` entries. Shared legacy entries are preserved and ignored after reset. Remove obsolete shared entries through the OS keychain after checking other installations.
 
 #### `ownkey doctor [path]`
 

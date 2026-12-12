@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { existsSync, unlinkSync } from 'fs';
+import { existsSync, unlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { makeHome } from '../helpers/cli';
 
@@ -19,7 +19,7 @@ vi.mock('keytar', () => ({
     },
 }));
 
-afterEach(() => { vi.unstubAllEnvs(); });
+afterEach(() => { state.accounts.clear(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 it('locks native setup and clears only home-owned accounts during reset', async () => {
     vi.stubEnv('OWNKEY_NO_KEYCHAIN', '');
@@ -85,4 +85,91 @@ it('cleans configured slots created before the native account index existed', as
     unlinkSync(join(state.home, '.ownkey', 'native-accounts.json'));
     expect(await manager.reset()).toBe(true);
     expect([...state.accounts.values()]).not.toContain('pre-index');
+});
+
+async function openHome(offline = false) {
+    vi.resetModules();
+    vi.stubEnv('OWNKEY_NO_KEYCHAIN', offline ? '1' : '');
+    const { ConfigManager } = await import('../../src/config/manager');
+    const { KeychainManager } = await import('../../src/config/keychain');
+    const keys = new KeychainManager();
+    return { keys, manager: new ConfigManager(keys) };
+}
+
+it('removes pre-index provider accounts without touching shared names', async () => {
+    state.home = makeHome();
+    const { keys, manager } = await openHome();
+    state.accounts.set('gemini-api-key', 'shared');
+    await keys.setApiKey('gemini', 'old-local');
+    unlinkSync(join(state.home, '.ownkey', 'native-accounts.json'));
+    expect(await manager.reset()).toBe(true);
+    expect([...state.accounts.values()]).not.toContain('old-local');
+    expect(state.accounts.get('gemini-api-key')).toBe('shared');
+});
+
+it('warns about unverifiable older accounts without enumerating passwords', async () => {
+    state.home = makeHome();
+    const { keys, manager } = await openHome();
+    const { logger } = await import('../../src/utils/logger');
+    const warning = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    await keys.setApiKey(`gemini:${'a'.repeat(64)}`, 'unreferenced');
+    unlinkSync(join(state.home, '.ownkey', 'native-accounts.json'));
+    await manager.reset();
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('untracked'));
+    warning.mockRestore();
+});
+
+it.each(['database', 'provider'])('keeps cleanup identifiers after offline reset and new %s settings', async change => {
+    state.home = makeHome();
+    const { manager } = await openHome();
+    await manager.setProvider('gemini', 'older');
+    unlinkSync(join(state.home, '.ownkey', 'native-accounts.json'));
+    const offline = (await openHome(true)).manager;
+    expect(await offline.reset()).toBe(false);
+    if (change === 'database') await offline.setDatabaseUrl('postgres://example/db');
+    else await offline.setProvider('gemini', 'replacement');
+    const online = (await openHome()).manager;
+    await expect(online.resumeReset()).rejects.toThrow('No pending reset');
+    expect([...state.accounts.values()]).toContain('older');
+    expect(await online.reset()).toBe(true);
+    expect([...state.accounts.values()]).not.toContain('older');
+});
+
+it('keeps settings and credentials together when a directory alias moves', async () => {
+    const { symlinkSync, renameSync, readFileSync } = await import('fs');
+    const original = makeHome();
+    const replacement = makeHome();
+    state.home = replacement;
+    const other = (await openHome()).manager;
+    await other.setProvider('gemini', 'keep-this');
+    const file = join(replacement, '.ownkey', 'config.json');
+    const before = readFileSync(file);
+    const alias = join(makeHome(), 'alias');
+    symlinkSync(original, alias, 'junction');
+    state.home = alias;
+    const { manager } = await openHome();
+    await manager.setProvider('gemini', 'remove-this');
+    renameSync(alias, alias + '-old');
+    symlinkSync(replacement, alias, 'junction');
+    await manager.reset();
+    expect(readFileSync(file)).toEqual(before);
+    expect(await other.getApiKey()).toBe('keep-this');
+    expect([...state.accounts.values()]).not.toContain('remove-this');
+    state.home = original;
+    expect((await (await openHome()).manager.load()).activeProvider).toBeUndefined();
+});
+
+it('recovers offline cleanup identifiers even if settings become unreadable JSON', async () => {
+    state.home = makeHome();
+    const { manager } = await openHome();
+    await manager.setProvider('gemini', 'offline-legacy');
+    const dir = join(state.home, '.ownkey');
+    unlinkSync(join(dir, 'native-accounts.json'));
+    expect(await (await openHome(true)).manager.reset()).toBe(false);
+    writeFileSync(join(dir, 'config.json'), '{broken');
+    const online = (await openHome()).manager;
+    await expect(online.resumeReset()).rejects.toThrow('Failed to load configuration');
+    expect([...state.accounts.values()]).toContain('offline-legacy');
+    expect(await online.reset()).toBe(true);
+    expect([...state.accounts.values()]).not.toContain('offline-legacy');
 });
