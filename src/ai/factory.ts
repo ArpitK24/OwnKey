@@ -23,7 +23,7 @@ export class AIProviderFactory {
         }
 
         const provider = config.activeProvider;
-        const apiKey = await configManager.getApiKey(provider);
+        const apiKey = provider === 'ollama' ? null : await configManager.getApiKey(provider, { config });
 
         logger.verbose(`Creating ${provider} provider...`);
 

@@ -1,7 +1,6 @@
 import { Command } from 'commander';
 import inquirer from 'inquirer';
 import { configManager } from '../config/manager.js';
-import { keychainManager } from '../config/keychain.js';
 import { logger } from '../utils/logger.js';
 import { AIProvider, AI_PROVIDERS, Config } from '../types/index.js';
 import { OllamaProvider } from '../ai/ollama.js';
@@ -97,7 +96,6 @@ async function handleReset(skipConfirm: boolean): Promise<void> {
         if (!confirm) return;
     }
     await configManager.reset();
-    for (const p of AI_PROVIDERS) await keychainManager.deleteApiKey(p).catch(() => undefined);
     logger.success('Configuration and stored API keys reset');
 }
 
@@ -266,7 +264,7 @@ async function runInteractiveWizard(): Promise<void> {
                     message: 'Base URL (leave empty for api.openai.com, or any OpenAI-compatible API):',
                 },
             ]));
-            endpoint = endpoint?.trim() || undefined;
+            endpoint = endpoint?.trim() || 'https://api.openai.com/v1';
         }
         ({ model } = await inquirer.prompt([
             {

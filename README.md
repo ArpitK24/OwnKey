@@ -366,8 +366,10 @@ Outside an interactive terminal (pipes, scripts, CI), or with `OWNKEY_NO_UI=1` s
 | `--endpoint <url>` | Ollama server URL, or an OpenAI-compatible base URL with `--provider openai`. |
 | `--database-url <url>` | Optional Postgres connection string for shared history. |
 | `--no-database` | Remove the database and use local storage only. |
-| `--reset` | Reset configuration to defaults. |
+| `--reset` | Clear stored provider keys and reset configuration to defaults. |
 | `-y, --yes` | Skip confirmation prompts. |
+
+When switching OpenAI-compatible endpoints, pass `--api-key` with the key for the new endpoint. OwnKey stores new OpenAI-compatible keys by endpoint. Keys from older versions continue to work with the existing configuration.
 
 #### `ownkey doctor [path]`
 

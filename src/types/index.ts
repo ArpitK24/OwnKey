@@ -35,6 +35,8 @@ export interface Config {
             model?: string;
             /** OpenAI-compatible base URL (e.g. https://openrouter.ai/api/v1) */
             endpoint?: string;
+            /** Credential is stored under this endpoint rather than the legacy provider slot. */
+            endpointScopedKey?: boolean;
         };
         anthropic?: {
             model?: string;

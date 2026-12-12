@@ -1,11 +1,21 @@
+import { createHash } from 'crypto';
+import { replaceFile } from '../utils/replace-file.js';
 import { Config, ConfigError, AIProvider } from '../types/index.js';
-import { readFile, writeFile, mkdir } from 'fs/promises';
+import { readFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
 import { keychainManager } from './keychain.js';
 import { DEFAULT_CONFIG, CONFIG_DIR, CONFIG_FILE } from './defaults.js';
+
+function openAIEndpoint(endpoint?: string): string {
+    return (endpoint || 'https://api.openai.com/v1').replace(/\/+$/, '');
+}
+
+function openAIKeySlot(endpoint?: string): `openai:${string}` {
+    return `openai:${createHash('sha256').update(openAIEndpoint(endpoint)).digest('hex')}`;
+}
 
 export class ConfigManager {
     private configPath: string;
@@ -68,7 +78,7 @@ export class ConfigManager {
 
         try {
             const content = JSON.stringify(config, null, 2);
-            await writeFile(this.configPath, content, 'utf-8');
+            await replaceFile(this.configPath, content);
             this.config = config;
             logger.verbose('Saved configuration to file');
         } catch (error) {
@@ -135,30 +145,44 @@ export class ConfigManager {
         model?: string,
         endpoint?: string
     ): Promise<void> {
-        const config = await this.load();
-        config.activeProvider = provider;
-
-        if (model || endpoint) {
-            const entry = (config.providers[provider] ??= {}) as { model?: string; endpoint?: string };
-            if (model) entry.model = model;
-            if (endpoint) entry.endpoint = endpoint;
+        const current = await this.load();
+        const existing = current.providers[provider];
+        const existingEndpoint = provider === 'openai' ? current.providers.openai?.endpoint : undefined;
+        if (provider === 'openai' && endpoint !== undefined &&
+            openAIEndpoint(endpoint) !== openAIEndpoint(existingEndpoint) && !apiKey) {
+            throw new ConfigError('Provide --api-key when changing the OpenAI-compatible endpoint.');
         }
 
-        await this.save(config);
-        if (apiKey) {
+        const config: Config = { ...current, activeProvider: provider, providers: { ...current.providers } };
+        config.providers[provider] = {
+            ...existing,
+            ...(model ? { model } : {}),
+            ...(endpoint !== undefined ? { endpoint } : {}),
+        };
+
+        // Stage OpenAI credentials in a separate slot so either config version reads the right key.
+        if (provider === 'openai' && apiKey) {
+            const settings = config.providers.openai!;
+            await keychainManager.setApiKey(openAIKeySlot(settings.endpoint), apiKey);
+            settings.endpointScopedKey = true;
+        } else if (apiKey) {
             await keychainManager.setApiKey(provider, apiKey);
         }
+        await this.save(config);
     }
 
-    async getApiKey(provider?: AIProvider, options: { readOnly?: boolean } = {}): Promise<string | null> {
-        const config = await this.load();
+    async getApiKey(provider?: AIProvider, options: { readOnly?: boolean; config?: Config } = {}): Promise<string | null> {
+        // A request must look up credentials using the same config snapshot as its URL.
+        const config = options.config ?? await this.load();
         const targetProvider = provider || config.activeProvider;
 
         if (!targetProvider) {
             return null;
         }
 
-        return await keychainManager.getApiKey(targetProvider, options);
+        const openai = config.providers.openai;
+        const slot = targetProvider === 'openai' && openai?.endpointScopedKey ? openAIKeySlot(openai.endpoint) : targetProvider;
+        return await keychainManager.getApiKey(slot, { readOnly: options.readOnly });
     }
 
     async validate(): Promise<{ valid: boolean; errors: string[] }> {
@@ -188,11 +212,8 @@ export class ConfigManager {
     }
 
     async reset(): Promise<void> {
-        this.config = null;
-        if (existsSync(this.configPath)) {
-            await writeFile(this.configPath, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf-8');
-            logger.success('Configuration reset to defaults');
-        }
+        await keychainManager.clearApiKeys();
+        await this.save(DEFAULT_CONFIG);
     }
 }
 

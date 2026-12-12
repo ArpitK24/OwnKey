@@ -1,11 +1,12 @@
-import { AIProvider } from '../types/index.js';
-import { readFile, open, mkdir, rename, unlink, rmdir } from 'fs/promises';
+import { AIProvider, AI_PROVIDERS } from '../types/index.js';
+import { readFile, mkdir, unlink, rmdir } from 'fs/promises';
 import { setTimeout as sleep } from 'timers/promises';
 import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
+import { replaceFile } from '../utils/replace-file.js';
 import { Encryption } from '../utils/encryption.js';
 import { KEYS_FILE, CONFIG_DIR } from './defaults.js';
 
@@ -26,21 +27,13 @@ const SERVICE_NAME = 'ownkey-cli';
 const LEGACY_PASSWORD = 'ownkey-local-encryption-key';
 const MASTER_KEY_FILE = 'master.key';
 
-// Install only complete, flushed files. A failed write leaves the previous file intact.
-async function replaceSecret(path: string, data: string): Promise<void> {
-    const temp = path + '.' + randomBytes(12).toString('hex') + '.tmp';
-    const file = await open(temp, 'wx', 0o600);
+type CredentialSlot = AIProvider | `openai:${string}`;
+
+async function unlinkIfPresent(path: string): Promise<void> {
     try {
-        try {
-            await file.writeFile(data, 'utf8');
-            await file.sync();
-        } finally {
-            await file.close();
-        }
-        await rename(temp, path);
+        await unlink(path);
     } catch (error) {
-        await unlink(temp).catch(() => undefined);
-        throw error;
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
 }
 
@@ -72,7 +65,7 @@ export class KeychainManager {
         if (!create) return null;
         await this.ensureKeysDir();
         const secret = randomBytes(32).toString('base64');
-        await replaceSecret(path, secret);
+        await replaceFile(path, secret);
         return secret;
     }
 
@@ -99,7 +92,7 @@ export class KeychainManager {
         }
     }
 
-    async setApiKey(provider: AIProvider, apiKey: string): Promise<void> {
+    async setApiKey(provider: CredentialSlot, apiKey: string): Promise<void> {
         const accountName = `${provider}-api-key`;
 
         if (this.useKeychain) {
@@ -122,7 +115,7 @@ export class KeychainManager {
         logger.verbose(`Stored ${provider} API key in encrypted file`);
     }
 
-    async getApiKey(provider: AIProvider, options: { readOnly?: boolean } = {}): Promise<string | null> {
+    async getApiKey(provider: CredentialSlot, options: { readOnly?: boolean } = {}): Promise<string | null> {
         const accountName = `${provider}-api-key`;
 
         if (this.useKeychain) {
@@ -168,6 +161,28 @@ export class KeychainManager {
         logger.verbose(`Deleted ${provider} API key from encrypted file`);
     }
 
+    /** Explicit reset can discard an unreadable store. Updates still require decryption. */
+    async clearApiKeys(): Promise<void> {
+        await this.withStoreLock(async () => {
+            if (keytar) {
+                const knownAccounts = new Set(AI_PROVIDERS.map(provider => `${provider}-api-key`));
+                const credentials: { account: string }[] = await keytar.findCredentials(SERVICE_NAME);
+                for (const { account } of credentials) {
+                    if (!knownAccounts.has(account) && !/^openai:[a-f0-9]{64}-api-key$/.test(account)) continue;
+                    const deleted = await keytar.deletePassword(SERVICE_NAME, account);
+                    if (!deleted && await keytar.getPassword(SERVICE_NAME, account)) {
+                        throw new Error('Could not clear the system keychain. Unlock it and retry the reset.');
+                    }
+                }
+            }
+
+            // Remove the fallback first so it cannot reappear when keys.enc is removed.
+            await unlinkIfPresent(this.keysFilePath.replace(/\.enc$/, '.json'));
+            await unlinkIfPresent(this.keysFilePath);
+            await unlinkIfPresent(join(homedir(), CONFIG_DIR, MASTER_KEY_FILE));
+        });
+    }
+
     private async loadKeysFromFile(migrate = false): Promise<Record<string, string>> {
         if (!existsSync(this.keysFilePath)) {
             // Try plain JSON file for testing
@@ -184,7 +199,13 @@ export class KeychainManager {
             return {};
         }
 
-        const encryptedData = await readFile(this.keysFilePath, 'utf-8');
+        let encryptedData: string;
+        try {
+            encryptedData = await readFile(this.keysFilePath, 'utf-8');
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+            throw error;
+        }
         const master = await this.getMasterKey(false);
         if (master) {
             try {
@@ -219,7 +240,7 @@ export class KeychainManager {
         await this.ensureKeysDir();
         const master = (await this.getMasterKey(true)) as string;
         const encrypted = await Encryption.encrypt(JSON.stringify(keys), master);
-        await replaceSecret(this.keysFilePath, encrypted);
+        await replaceFile(this.keysFilePath, encrypted);
     }
 }
 
