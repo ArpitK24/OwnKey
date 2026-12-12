@@ -1,10 +1,10 @@
 import { AIProvider } from '../types/index.js';
-import { readFile, mkdir, unlink, rmdir } from 'fs/promises';
+import { readFile, mkdir, unlink, rmdir, readdir } from 'fs/promises';
 import { setTimeout as sleep } from 'timers/promises';
 import { createHash, randomBytes } from 'crypto';
 import { existsSync } from 'fs';
 import { join } from 'path';
-import { homedir } from 'os';
+import { homedir, hostname } from 'os';
 import { logger } from '../utils/logger.js';
 import { replaceFile } from '../utils/replace-file.js';
 import { Encryption } from '../utils/encryption.js';
@@ -34,6 +34,34 @@ async function unlinkIfPresent(path: string): Promise<void> {
         await unlink(path);
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+}
+
+// The nonce makes concurrent recovery attempts target only the observed owner.
+// Never infer death from elapsed time, a foreign host or an inaccessible PID.
+const hostId = createHash('sha256').update(hostname()).digest('hex').slice(0, 24);
+
+async function recoverDeadOwner(lock: string): Promise<boolean> {
+    try {
+        const entries = await readdir(lock);
+        if (entries.length !== 1) return false;
+        const match = /^([a-f0-9]{24})-([1-9][0-9]*)-([a-f0-9]{32})$/.exec(entries[0]);
+        if (!match || match[1] !== hostId) return false;
+        const pid = Number(match[2]);
+        if (!Number.isSafeInteger(pid) || pid > 0x7fffffff) return false;
+        try {
+            process.kill(pid, 0);
+            return false;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false;
+        }
+        await rmdir(join(lock, entries[0]));
+        await rmdir(lock);
+        return true;
+    } catch (error) {
+        // Another contender released or reclaimed the lock first.
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
     }
 }
 
@@ -80,6 +108,7 @@ export class KeychainManager {
     }) => Promise<T>): Promise<T> {
         await this.ensureKeysDir();
         const lock = this.keysFilePath + '.lock';
+        const marker = join(lock, `${hostId}-${process.pid}-${randomBytes(16).toString('hex')}`);
         const deadline = Date.now() + 5000;
         for (;;) {
             try {
@@ -87,17 +116,22 @@ export class KeychainManager {
                 break;
             } catch (error) {
                 if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+                if (await recoverDeadOwner(lock)) continue;
                 if (Date.now() >= deadline) throw new Error('Credential store busy. Check ~/.ownkey/keys.enc.lock before retrying.');
                 await sleep(50);
             }
         }
         try {
+            await mkdir(marker, { mode: 0o700 });
             return await operation({
                 put: this.put.bind(this),
                 remove: this.remove.bind(this),
                 clear: this.clear.bind(this),
             });
         } finally {
+            await rmdir(marker).catch(error => {
+                if (error.code !== 'ENOENT') throw error;
+            });
             await rmdir(lock);
         }
     }
