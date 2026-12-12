@@ -205,3 +205,17 @@ it('refreshes endpoint and key together when a review holds a retired version', 
     await writer.setProvider('openai', 'third');
     expect((await reader.providerSnapshot()).apiKey).toBe('third');
 });
+
+it('keeps a live writer protected while another client waits for its lock', async () => {
+    const { KeychainManager } = await import('../../src/config/keychain');
+    const other = new KeychainManager();
+    let running = false;
+    let contender: Promise<void> | undefined;
+    await store.withStoreLock(async () => {
+        contender = other.withStoreLock(async () => { running = true; });
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(running).toBe(false);
+    });
+    await contender;
+    expect(running).toBe(true);
+});
