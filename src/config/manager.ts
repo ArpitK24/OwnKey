@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'crypto';
 import { replaceFile } from '../utils/replace-file.js';
-import { Config, ConfigError, AIProvider } from '../types/index.js';
+import { Config, ConfigError, AIProvider, AI_PROVIDERS } from '../types/index.js';
 import { readFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join } from 'path';
@@ -35,9 +35,21 @@ const SCOPED_ENDPOINT = 'ownkey:requires-scoped-credentials';
 
 function serialize(config: Config): string {
     const openai = config.providers.openai;
-    if (!config.keyVersions?.openai && !openai?.endpointScopedKey) return JSON.stringify(config, null, 2);
-    const stored = { ...openai, scopedEndpoint: openAIEndpoint(openai?.endpoint), endpoint: SCOPED_ENDPOINT };
-    return JSON.stringify({ ...config, providers: { ...config.providers, openai: stored } }, null, 2);
+    const stored = { ...config, providers: { ...config.providers } } as Config & {
+        versionedProvider?: AIProvider;
+    };
+    // Old clients require activeProvider. Omit it for any versioned cloud key
+    // so they stop before selecting a stale provider-wide credential.
+    const provider = config.activeProvider;
+    if (provider && provider !== 'ollama' && config.keyVersions?.[provider]) {
+        stored.versionedProvider = provider;
+        delete stored.activeProvider;
+    }
+    if (config.keyVersions?.openai || openai?.endpointScopedKey) {
+        const scoped = { ...openai, scopedEndpoint: openAIEndpoint(openai?.endpoint), endpoint: SCOPED_ENDPOINT };
+        stored.providers.openai = scoped;
+    }
+    return JSON.stringify(stored, null, 2);
 }
 
 export class ConfigManager {
@@ -75,6 +87,13 @@ export class ConfigManager {
             const content = await readFile(this.configPath, 'utf-8');
             const loaded = JSON.parse(content);
 
+            if (loaded.versionedProvider) {
+                if (!AI_PROVIDERS.includes(loaded.versionedProvider) || !loaded.keyVersions?.[loaded.versionedProvider]) {
+                    throw new Error('Incomplete versioned provider configuration');
+                }
+                loaded.activeProvider ??= loaded.versionedProvider;
+                delete loaded.versionedProvider;
+            }
             const openai = loaded.providers?.openai;
             if (openai?.endpoint === SCOPED_ENDPOINT) {
                 if (!openai.scopedEndpoint || !(loaded.keyVersions?.openai || openai.endpointScopedKey)) {
