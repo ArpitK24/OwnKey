@@ -37,3 +37,21 @@ it('locks native setup and clears all OwnKey account formats during a verified r
     expect(await manager.reset()).toBe(true);
     expect([...state.accounts.keys()]).toEqual(['other']);
 });
+
+it('preserves the other home’s key when both homes share the OS keychain', async () => {
+    vi.stubEnv('OWNKEY_NO_KEYCHAIN', '');
+    const { ConfigManager } = await import('../../src/config/manager');
+    const { KeychainManager } = await import('../../src/config/keychain');
+    const first = makeHome();
+    const second = makeHome();
+    state.home = first;
+    const a = new ConfigManager(new KeychainManager());
+    await a.setProvider('gemini', 'first');
+    state.home = second;
+    const b = new ConfigManager(new KeychainManager());
+    await b.setProvider('gemini', 'second');
+    state.home = first;
+    await a.reset();
+    state.home = second;
+    expect(await b.getApiKey()).toBe('second');
+});

@@ -57,3 +57,30 @@ it('runs keyless Ollama even with unreadable cloud credentials', async () => {
         await mock.close();
     }
 });
+
+it('recovers a lock left by a terminated writer', async () => {
+    const { spawn } = await import('child_process');
+    const { once } = await import('events');
+    const home = makeHome();
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+        import { keychainManager } from './src/config/keychain.ts';
+        await keychainManager.withStoreLock(async () => {
+            process.send('locked');
+            await new Promise(resolve => setTimeout(resolve, 30000));
+        });
+    `], {
+        cwd: join(__dirname, '..', '..'),
+        env: { ...process.env, HOME: home, USERPROFILE: home, OWNKEY_NO_KEYCHAIN: '1' },
+        stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    });
+    const exited = once(child, 'exit');
+    try {
+        expect(await Promise.race([once(child, 'message'), exited])).toContain('locked');
+    } finally {
+        child.kill('SIGKILL');
+        await exited;
+    }
+    const reset = await ownkey(['config', '--reset', '--yes'], { home });
+    expect(reset.code, reset.out).toBe(0);
+    expect(existsSync(join(home, '.ownkey', 'keys.enc.lock'))).toBe(false);
+});

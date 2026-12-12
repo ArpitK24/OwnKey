@@ -181,3 +181,27 @@ it('serializes reset behind a setup paused just before publishing settings', asy
     expect((await new ConfigManager(store).load()).activeProvider).toBeUndefined();
     expect(readdirSync(dir)).toEqual(['config.json']);
 });
+
+it.each(['gemini', 'anthropic'] as const)('blocks old clients from selecting a legacy %s account after rotation', async provider => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const manager = new ConfigManager(store);
+    await store.setApiKey(provider, 'legacy');
+    await manager.setProvider(provider, 'replacement');
+    const disk = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
+    expect(disk.activeProvider).toBeUndefined();
+    expect(await new ConfigManager(store).getApiKey()).toBe('replacement');
+});
+
+it('refreshes endpoint and key together when a review holds a retired version', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const reader = new ConfigManager(store);
+    const writer = new ConfigManager(store);
+    await writer.setProvider('openai', 'first', 'model-a', 'https://first.example');
+    await reader.load();
+    await writer.setProvider('openai', 'second', 'model-b', 'https://second.example');
+    const { config, apiKey } = await reader.providerSnapshot();
+    expect(config.providers.openai?.endpoint).toBe('https://second.example');
+    expect(apiKey).toBe('second');
+    await writer.setProvider('openai', 'third');
+    expect((await reader.providerSnapshot()).apiKey).toBe('third');
+});
