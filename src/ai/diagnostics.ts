@@ -61,10 +61,10 @@ export async function probe(provider: AIProvider, model: string, key: string, en
 
 export async function diagnoseProvider(offline: boolean): Promise<Check> {
     try {
-        const config = await configManager.load();
+        const { config, apiKey } = await configManager.providerSnapshot(true);
         const name = config.activeProvider;
         if (!name || !AI_PROVIDERS.includes(name)) return { status: 'fail', message: 'Choose a provider with ownkey config --provider <name>.' };
-        const key = name === 'ollama' ? '' : await configManager.getApiKey(name, { readOnly: true, config });
+        const key = apiKey ?? '';
         if (name !== 'ollama' && !key?.trim()) return { status: 'fail', message: 'Missing key. Run ownkey config --provider ' + name };
         const settings = config.providers[name];
         const model = settings?.model || AIProviderFactory.getRecommendedModel(name);

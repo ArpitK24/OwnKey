@@ -244,6 +244,24 @@ export class ConfigManager {
         return this.keys.getApiKey(credentialSlot(config, targetProvider), { readOnly: options.readOnly });
     }
 
+    /** Retry a retired key once, always taking the model, URL and key from one version. */
+    async providerSnapshot(readOnly = false): Promise<{ config: Config; apiKey: string | null }> {
+        const config = await this.load();
+        const provider = config.activeProvider;
+        if (!provider || provider === 'ollama' || !AI_PROVIDERS.includes(provider)) {
+            return { config, apiKey: null };
+        }
+        const apiKey = await this.getApiKey(provider, { config, readOnly });
+        if (apiKey || !config.keyVersions?.[provider]) return { config, apiKey };
+
+        this.config = null;
+        const latest = await this.load();
+        if (latest.activeProvider !== provider) {
+            throw new ConfigError('Active provider changed during review. Retry with the new settings.');
+        }
+        return { config: latest, apiKey: await this.getApiKey(provider, { config: latest, readOnly }) };
+    }
+
     async validate(): Promise<{ valid: boolean; errors: string[] }> {
         const errors: string[] = [];
 
