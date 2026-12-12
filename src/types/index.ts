@@ -53,6 +53,7 @@ export interface Config {
     keyVersions?: Partial<Record<AIProvider, string>>;
     /** After reset, do not reattach shared pre-versioning credentials. */
     ignoreLegacyKeys?: boolean;
+    pendingReset?: (AIProvider | `${AIProvider}:${string}`)[];
     activeProvider?: AIProvider;
     defaults: {
         maxFileSize: string;

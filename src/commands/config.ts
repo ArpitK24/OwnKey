@@ -26,9 +26,15 @@ export const configCommand = new Command('config')
     .option('--supabase-key <key>', 'Deprecated, no longer needed (the connection string holds the password)')
     .option('--no-database', 'Remove the database and use local storage only')
     .option('--reset', 'Reset configuration to defaults')
+    .option('--resume-reset', 'Complete pending credential cleanup if setup has not changed')
     .option('-y, --yes', 'Skip confirmation prompts')
     .action(async (options) => {
         try {
+            if (options.resumeReset) {
+                if (options.reset) fail('Choose --reset or --resume-reset.');
+                reportReset(await configManager.resumeReset());
+                return;
+            }
             if (options.reset) {
                 await handleReset(Boolean(options.yes));
                 return;
@@ -95,11 +101,14 @@ async function handleReset(skipConfirm: boolean): Promise<void> {
         ]);
         if (!confirm) return;
     }
-    const checkedKeychain = await configManager.reset();
+    reportReset(await configManager.reset());
+}
+
+function reportReset(checkedKeychain: boolean): void {
     if (checkedKeychain) {
-        logger.success('Settings and keys for this home reset. Shared legacy keychain entries are preserved.');
+        logger.success('Settings reset and known keys for this home cleared. Shared legacy keychain entries are preserved.');
     } else {
-        logger.warn('Configuration and file-backed keys reset. OS keychain unchecked. Run reset with keychain access to clear any remaining keys.');
+        logger.warn('Configuration and file-backed keys reset. OS keychain unchecked. Run ownkey config --resume-reset with keychain access before configuring another provider.');
     }
 }
 
