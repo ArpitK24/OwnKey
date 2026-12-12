@@ -97,7 +97,7 @@ async function handleReset(skipConfirm: boolean): Promise<void> {
     }
     const checkedKeychain = await configManager.reset();
     if (checkedKeychain) {
-        logger.success('Configuration and stored API keys reset');
+        logger.success('Settings and keys for this home reset. Shared legacy keychain entries are preserved.');
     } else {
         logger.warn('Configuration and file-backed keys reset. OS keychain unchecked. Run reset with keychain access to clear any remaining keys.');
     }

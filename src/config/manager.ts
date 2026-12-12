@@ -221,6 +221,7 @@ export class ConfigManager {
             return null;
         }
 
+        if (config.ignoreLegacyKeys && !config.keyVersions?.[targetProvider]) return null;
         return this.keys.getApiKey(credentialSlot(config, targetProvider), { readOnly: options.readOnly });
     }
 
@@ -252,7 +253,7 @@ export class ConfigManager {
 
     async reset(): Promise<boolean> {
         return this.keys.withStoreLock(async store => {
-            await this.save(structuredClone(DEFAULT_CONFIG));
+            await this.save({ ...structuredClone(DEFAULT_CONFIG), ignoreLegacyKeys: true });
             try {
                 return await store.clear();
             } catch (error) {

@@ -1,7 +1,7 @@
-import { AIProvider, AI_PROVIDERS } from '../types/index.js';
+import { AIProvider } from '../types/index.js';
 import { readFile, mkdir, unlink, rmdir } from 'fs/promises';
 import { setTimeout as sleep } from 'timers/promises';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
@@ -40,10 +40,12 @@ async function unlinkIfPresent(path: string): Promise<void> {
 export class KeychainManager {
     private keysFilePath: string;
     private useKeychain: boolean;
+    private readonly accountPrefix: string;
 
     constructor() {
         this.keysFilePath = join(homedir(), CONFIG_DIR, KEYS_FILE);
         this.useKeychain = keytar !== null;
+        this.accountPrefix = createHash('sha256').update(this.keysFilePath).digest('hex') + ':';
     }
 
     private async ensureKeysDir(): Promise<void> {
@@ -105,7 +107,7 @@ export class KeychainManager {
     }
 
     private async put(provider: CredentialSlot, apiKey: string): Promise<void> {
-        const accountName = `${provider}-api-key`;
+        const accountName = `${this.accountPrefix}${provider}-api-key`;
 
         if (this.useKeychain) {
             try {
@@ -126,11 +128,13 @@ export class KeychainManager {
     }
 
     async getApiKey(provider: CredentialSlot, options: { readOnly?: boolean } = {}): Promise<string | null> {
-        const accountName = `${provider}-api-key`;
+        const accountName = `${this.accountPrefix}${provider}-api-key`;
 
         if (this.useKeychain) {
             try {
-                const key = await keytar.getPassword(SERVICE_NAME, accountName);
+                // Unprefixed accounts from earlier releases may be shared across homes.
+                const key = await keytar.getPassword(SERVICE_NAME, accountName)
+                    ?? await keytar.getPassword(SERVICE_NAME, `${provider}-api-key`);
                 if (key) {
                     logger.verbose(`Retrieved ${provider} API key from system keychain`);
                     return key;
@@ -155,7 +159,7 @@ export class KeychainManager {
     }
 
     private async remove(provider: CredentialSlot): Promise<void> {
-        if (keytar) await keytar.deletePassword(SERVICE_NAME, `${provider}-api-key`);
+        if (keytar) await keytar.deletePassword(SERVICE_NAME, `${this.accountPrefix}${provider}-api-key`);
         const keys = await this.loadKeysFromFile();
         if (Object.hasOwn(keys, provider)) {
             delete keys[provider];
@@ -166,10 +170,9 @@ export class KeychainManager {
     /** Returns true only when the native store was available and checked. */
     private async clear(): Promise<boolean> {
         if (keytar) {
-            const knownAccounts = new Set(AI_PROVIDERS.map(provider => `${provider}-api-key`));
             const credentials: { account: string }[] = await keytar.findCredentials(SERVICE_NAME);
             for (const { account } of credentials) {
-                if (!knownAccounts.has(account) && !/^(openai|anthropic|gemini|ollama):[a-f0-9]{64}-api-key$/.test(account)) continue;
+                if (!account.startsWith(this.accountPrefix)) continue;
                 const deleted = await keytar.deletePassword(SERVICE_NAME, account);
                 if (!deleted && await keytar.getPassword(SERVICE_NAME, account)) {
                     throw new Error('Could not clear the system keychain. Unlock it and retry the reset.');

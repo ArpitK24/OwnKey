@@ -51,6 +51,8 @@ export interface Config {
     };
     /** A fresh identifier lets the config rename commit a key rotation. */
     keyVersions?: Partial<Record<AIProvider, string>>;
+    /** After reset, do not reattach shared pre-versioning credentials. */
+    ignoreLegacyKeys?: boolean;
     activeProvider?: AIProvider;
     defaults: {
         maxFileSize: string;

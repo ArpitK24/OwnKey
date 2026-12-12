@@ -21,7 +21,7 @@ vi.mock('keytar', () => ({
 
 afterEach(() => { vi.unstubAllEnvs(); });
 
-it('locks native setup and clears all OwnKey account formats during a verified reset', async () => {
+it('locks native setup and clears only home-owned accounts during reset', async () => {
     vi.stubEnv('OWNKEY_NO_KEYCHAIN', '');
     state.home = makeHome();
     const { ConfigManager } = await import('../../src/config/manager');
@@ -35,7 +35,8 @@ it('locks native setup and clears all OwnKey account formats during a verified r
     expect(await manager.getApiKey()).toBe('third');
     expect(state.accounts.size).toBe(5);
     expect(await manager.reset()).toBe(true);
-    expect([...state.accounts.keys()]).toEqual(['other']);
+    expect([...state.accounts.keys()]).toEqual(['openai-api-key', 'other']);
+    expect(await manager.getApiKey('openai')).toBeNull();
 });
 
 it('preserves the other home’s key when both homes share the OS keychain', async () => {
