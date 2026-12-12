@@ -143,6 +143,7 @@ export class ConfigManager {
         await this.keys.withStoreLock(async () => {
             this.config = null;
             const config = structuredClone(await this.load());
+            delete config.pendingReset;
             change(config);
             await this.save(config);
         });
@@ -204,6 +205,7 @@ export class ConfigManager {
             }
 
             const config: Config = { ...current, activeProvider: provider, providers: { ...current.providers } };
+            delete config.pendingReset;
             config.providers[provider] = {
                 ...current.providers[provider],
                 ...(model ? { model } : {}),
@@ -222,7 +224,7 @@ export class ConfigManager {
             try {
                 await this.save(config);
             } catch (error) {
-                await store.remove(slot).catch(() => logger.warn('An unused staged key remains. Retry cleanup with config --reset.'));
+                await store.remove(slot).catch(() => logger.warn('An unused staged key remains. Check credential storage permissions.'));
                 throw error;
             }
             if (current.keyVersions?.[provider] || (provider === 'openai' && current.providers.openai?.endpointScopedKey)) {
@@ -244,22 +246,29 @@ export class ConfigManager {
         return this.keys.getApiKey(credentialSlot(config, targetProvider), { readOnly: options.readOnly });
     }
 
-    /** Retry a retired key once, always taking the model, URL and key from one version. */
+    /** Check the selection again after reading the key, including preserved legacy keys. */
     async providerSnapshot(readOnly = false): Promise<{ config: Config; apiKey: string | null }> {
-        const config = await this.load();
+        let config = await this.load();
         const provider = config.activeProvider;
         if (!provider || provider === 'ollama' || !AI_PROVIDERS.includes(provider)) {
             return { config, apiKey: null };
         }
-        const apiKey = await this.getApiKey(provider, { config, readOnly });
-        if (apiKey || !config.keyVersions?.[provider]) return { config, apiKey };
 
-        this.config = null;
-        const latest = await this.load();
-        if (latest.activeProvider !== provider) {
-            throw new ConfigError('Active provider changed during review. Retry with the new settings.');
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const apiKey = await this.getApiKey(provider, { config, readOnly });
+            this.config = null;
+            const latest = await this.load();
+            if (latest.activeProvider !== provider) {
+                throw new ConfigError('Active provider changed during review. Retry with the new settings.');
+            }
+            if (credentialSlot(config, provider) === credentialSlot(latest, provider) &&
+                config.ignoreLegacyKeys === latest.ignoreLegacyKeys &&
+                (provider !== 'openai' || openAIEndpoint(config.providers.openai?.endpoint) === openAIEndpoint(latest.providers.openai?.endpoint))) {
+                return { config: latest, apiKey };
+            }
+            config = latest;
         }
-        return { config: latest, apiKey: await this.getApiKey(provider, { config: latest, readOnly }) };
+        throw new ConfigError('Provider settings changed repeatedly. Retry once setup finishes.');
     }
 
     async validate(): Promise<{ valid: boolean; errors: string[] }> {
@@ -289,12 +298,36 @@ export class ConfigManager {
     }
 
     async reset(): Promise<boolean> {
+        return this.resetCredentials(false);
+    }
+
+    async resumeReset(): Promise<boolean> {
+        return this.resetCredentials(true);
+    }
+
+    private async resetCredentials(resume: boolean): Promise<boolean> {
         return this.keys.withStoreLock(async store => {
-            await this.save({ ...structuredClone(DEFAULT_CONFIG), ignoreLegacyKeys: true });
+            this.config = null;
+            const current = await this.load();
+            if (resume && (!current.pendingReset || current.activeProvider || current.databaseUrl || current.keyVersions)) {
+                throw new ConfigError('No pending reset for these settings. Cleanup stopped.');
+            }
+            if (!resume) {
+                // Include slots created before this home had an account index.
+                const previous = AI_PROVIDERS.filter(provider => current.keyVersions?.[provider] ||
+                    (provider === 'openai' && current.providers.openai?.endpointScopedKey));
+                const slots = previous.map(provider => credentialSlot(current, provider));
+                await this.save({ ...structuredClone(DEFAULT_CONFIG), ignoreLegacyKeys: true,
+                    pendingReset: current.pendingReset ?? slots });
+            }
             try {
-                return await store.clear();
+                const pending = await this.load();
+                await store.remember(pending.pendingReset ?? []);
+                const checked = await store.clear();
+                if (checked) await this.save({ ...structuredClone(DEFAULT_CONFIG), ignoreLegacyKeys: true });
+                return checked;
             } catch (error) {
-                throw new ConfigError('Settings reset. Credential cleanup was interrupted. Some keys may have been deleted. Retry ownkey config --reset.', error);
+                throw new ConfigError('Settings reset. Credential cleanup was interrupted. Some keys may have been deleted. Run ownkey config --resume-reset to finish cleanup.', error);
             }
         });
     }

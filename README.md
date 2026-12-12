@@ -367,11 +367,14 @@ Outside an interactive terminal (pipes, scripts, CI), or with `OWNKEY_NO_UI=1` s
 | `--database-url <url>` | Optional Postgres connection string for shared history. |
 | `--no-database` | Remove the database and use local storage only. |
 | `--reset` | Clear stored provider keys and reset configuration to defaults. |
+| `--resume-reset` | Finish interrupted credential cleanup before changing provider or database settings. |
 | `-y, --yes` | Skip confirmation prompts. |
 
-When switching OpenAI-compatible endpoints, pass `--api-key` with the key for the new endpoint. OwnKey stores new OpenAI-compatible keys by endpoint. Keys from older versions continue to work with the existing configuration. After saving a versioned OpenAI, Gemini or Anthropic key, older CLIs see no active provider. Upgrade all clients before changing shared settings. A review that encounters a retired key retries once with the current settings and key together. For rollback, restore a matching backup of the configuration and credentials.
+When switching OpenAI-compatible endpoints, pass `--api-key` with the key for the new endpoint. OwnKey stores new OpenAI-compatible keys by endpoint. Keys from older versions continue to work with the existing configuration. After saving a versioned OpenAI, Gemini or Anthropic key, older CLIs see no active provider. Upgrade all clients before changing shared settings. A review rechecks the settings after reading a key and retries up to twice if the key changed. For rollback, restore a matching backup of the configuration and credentials.
 
-Reset publishes defaults before deleting credentials. If cleanup fails, retry `ownkey config --reset` after resolving the reported error. When the OS keychain is unavailable or `OWNKEY_NO_KEYCHAIN=1` is set, reset clears file-backed credentials only. Run reset with keychain access to clear entries owned by this home. New native entries are scoped to the home directory. Legacy entries can be shared, so reset preserves them and disables their automatic reuse in this home. Remove obsolete shared entries through the OS keychain after checking other installations.
+Reset saves defaults before deleting credentials. If cleanup fails, resolve the error and run `ownkey config --resume-reset`. Saving provider or database settings cancels the pending cleanup, protecting the new setup. When the OS keychain is unavailable or `OWNKEY_NO_KEYCHAIN=1` is set, reset clears file-backed credentials only. Resume with keychain access before configuring a new provider.
+
+OwnKey uses the physical settings directory to identify the home, including when accessed through a symlink. For keys saved through a symlink by older releases, use the original path to rotate or reset them. A local index in `~/.ownkey/native-accounts.json` records native account identifiers only. Reset targets individual accounts. Shared legacy entries are preserved and ignored after reset. Remove obsolete shared entries through the OS keychain after checking other installations.
 
 #### `ownkey doctor [path]`
 
@@ -507,7 +510,7 @@ ownkey config --provider openai \
 | `~/.ownkey/storage/` | Suggestions, kept for 7 days and capped at 100 per project. |
 | `~/.ownkey/backups/` | File backups created by `apply`. |
 
-File-backed credential updates use a temporary file and an exclusive lock. The next writer can recover a lock when its owner marker identifies a local process that has exited. Live, unknown and foreign owners keep their locks. For an empty legacy lock, first verify that all OwnKey writers have stopped, then remove the empty `~/.ownkey/keys.enc.lock` directory and retry. Keep `keys.enc` and `master.key` together.
+File-backed credential updates use a temporary file and an exclusive lock. The next writer can recover a lock when its owner marker identifies a local process that has exited. On Linux this requires a matching boot and PID namespace. Live, unknown and foreign owners keep their locks. For an empty legacy lock, first verify that all OwnKey writers have stopped, then remove the empty `~/.ownkey/keys.enc.lock` directory and retry. Keep `keys.enc` and `master.key` together.
 
 OwnKey has no telemetry and no OwnKey-operated servers. The only network traffic is to the model provider you configured and, if you enabled it, your own database. With Ollama, analysis is fully local.
 

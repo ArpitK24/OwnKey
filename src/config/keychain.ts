@@ -2,8 +2,8 @@ import { AIProvider } from '../types/index.js';
 import { readFile, mkdir, unlink, rmdir, readdir } from 'fs/promises';
 import { setTimeout as sleep } from 'timers/promises';
 import { createHash, randomBytes } from 'crypto';
-import { existsSync } from 'fs';
-import { join } from 'path';
+import { existsSync, readFileSync, readlinkSync, realpathSync } from 'fs';
+import { basename, dirname, join } from 'path';
 import { homedir, hostname } from 'os';
 import { logger } from '../utils/logger.js';
 import { replaceFile } from '../utils/replace-file.js';
@@ -37,16 +37,42 @@ async function unlinkIfPresent(path: string): Promise<void> {
     }
 }
 
+// First-run and read-only commands may start before the home exists.
+function physicalDirectory(path: string): string {
+    try {
+        return realpathSync(path);
+    } catch (error) {
+        const parent = dirname(path);
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === path) throw error;
+        return join(physicalDirectory(parent), basename(path));
+    }
+}
+
 // The nonce makes concurrent recovery attempts target only the observed owner.
 // Never infer death from elapsed time, a foreign host or an inaccessible PID.
-const hostId = createHash('sha256').update(hostname()).digest('hex').slice(0, 24);
+function ownerScope(): string | undefined {
+    try {
+        const identity = [hostname()];
+        if (process.platform === 'linux') {
+            const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+            const namespace = readlinkSync('/proc/self/ns/pid');
+            if (!boot || !/^pid:\[\d+\]$/.test(namespace)) return;
+            identity.push(boot, namespace);
+        }
+        return createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 24);
+    } catch {
+        return undefined;
+    }
+}
+
+const hostId = ownerScope();
 
 async function recoverDeadOwner(lock: string): Promise<boolean> {
     try {
         const entries = await readdir(lock);
         if (entries.length !== 1) return false;
         const match = /^([a-f0-9]{24})-([1-9][0-9]*)-([a-f0-9]{32})$/.exec(entries[0]);
-        if (!match || match[1] !== hostId) return false;
+        if (!hostId || !match || match[1] !== hostId) return false;
         const pid = Number(match[2]);
         if (!Number.isSafeInteger(pid) || pid > 0x7fffffff) return false;
         try {
@@ -69,15 +95,22 @@ export class KeychainManager {
     private keysFilePath: string;
     private useKeychain: boolean;
     private readonly accountPrefix: string;
+    private readonly previousPrefix: string;
+    private readonly accountIndex: string;
 
     constructor() {
-        this.keysFilePath = join(homedir(), CONFIG_DIR, KEYS_FILE);
+        const home = homedir();
+        const dir = join(home, CONFIG_DIR);
+        const physical = physicalDirectory(dir);
+        this.keysFilePath = join(physical, KEYS_FILE);
+        this.accountIndex = join(physical, 'native-accounts.json');
         this.useKeychain = keytar !== null;
         this.accountPrefix = createHash('sha256').update(this.keysFilePath).digest('hex') + ':';
+        this.previousPrefix = createHash('sha256').update(join(dir, KEYS_FILE)).digest('hex') + ':';
     }
 
     private async ensureKeysDir(): Promise<void> {
-        const dir = join(homedir(), CONFIG_DIR);
+        const dir = dirname(this.keysFilePath);
         if (!existsSync(dir)) {
             await mkdir(dir, { recursive: true, mode: 0o700 });
         }
@@ -88,7 +121,7 @@ export class KeychainManager {
      * Created on first use; never leaves the machine.
      */
     private async getMasterKey(create: boolean): Promise<string | null> {
-        const path = join(homedir(), CONFIG_DIR, MASTER_KEY_FILE);
+        const path = join(dirname(this.keysFilePath), MASTER_KEY_FILE);
         if (existsSync(path)) {
             return (await readFile(path, 'utf-8')).trim();
         }
@@ -104,6 +137,7 @@ export class KeychainManager {
     async withStoreLock<T>(operation: (store: {
         put: (slot: CredentialSlot, key: string) => Promise<void>;
         remove: (slot: CredentialSlot) => Promise<void>;
+        remember: (slots: CredentialSlot[]) => Promise<void>;
         clear: () => Promise<boolean>;
     }) => Promise<T>): Promise<T> {
         await this.ensureKeysDir();
@@ -126,6 +160,7 @@ export class KeychainManager {
             return await operation({
                 put: this.put.bind(this),
                 remove: this.remove.bind(this),
+                remember: this.remember.bind(this),
                 clear: this.clear.bind(this),
             });
         } finally {
@@ -140,11 +175,42 @@ export class KeychainManager {
         await this.withStoreLock(store => store.put(provider, apiKey));
     }
 
+    // This home records only slot identifiers. Never enumerate passwords from
+    // the shared keychain. Record intent before native writes for crash recovery.
+    private async slots(): Promise<Set<string>> {
+        if (!existsSync(this.accountIndex)) return new Set();
+        const values: unknown = JSON.parse(await readFile(this.accountIndex, 'utf8'));
+        if (!Array.isArray(values) || values.some(value => typeof value !== 'string' ||
+            !/^(openai|gemini|anthropic|ollama)(:[a-f0-9]{64})?$/.test(value))) {
+            throw new Error('Invalid native account index.');
+        }
+        return new Set(values);
+    }
+
+    private async remember(slots: CredentialSlot[]): Promise<void> {
+        if (!keytar || !slots.length) return;
+        const known = await this.slots();
+        const before = known.size;
+        for (const slot of slots) known.add(slot);
+        if (known.size !== before) await replaceFile(this.accountIndex, JSON.stringify([...known]));
+    }
+
+    private async deleteNative(slot: string): Promise<void> {
+        for (const prefix of new Set([this.accountPrefix, this.previousPrefix])) {
+            const account = `${prefix}${slot}-api-key`;
+            const deleted = await keytar.deletePassword(SERVICE_NAME, account);
+            if (!deleted && await keytar.getPassword(SERVICE_NAME, account)) {
+                throw new Error('Could not clear the system keychain. Check keychain access.');
+            }
+        }
+    }
+
     private async put(provider: CredentialSlot, apiKey: string): Promise<void> {
         const accountName = `${this.accountPrefix}${provider}-api-key`;
 
         if (this.useKeychain) {
             try {
+                await this.remember([provider]);
                 await keytar.setPassword(SERVICE_NAME, accountName, apiKey);
                 logger.verbose(`Stored ${provider} API key in system keychain`);
                 return;
@@ -168,6 +234,8 @@ export class KeychainManager {
             try {
                 // Unprefixed accounts from earlier releases may be shared across homes.
                 const key = await keytar.getPassword(SERVICE_NAME, accountName)
+                    ?? (this.previousPrefix !== this.accountPrefix
+                        ? await keytar.getPassword(SERVICE_NAME, `${this.previousPrefix}${provider}-api-key`) : null)
                     ?? await keytar.getPassword(SERVICE_NAME, `${provider}-api-key`);
                 if (key) {
                     logger.verbose(`Retrieved ${provider} API key from system keychain`);
@@ -193,7 +261,11 @@ export class KeychainManager {
     }
 
     private async remove(provider: CredentialSlot): Promise<void> {
-        if (keytar) await keytar.deletePassword(SERVICE_NAME, `${this.accountPrefix}${provider}-api-key`);
+        if (keytar) {
+            await this.deleteNative(provider);
+            const slots = await this.slots();
+            if (slots.delete(provider)) await replaceFile(this.accountIndex, JSON.stringify([...slots]));
+        }
         const keys = await this.loadKeysFromFile();
         if (Object.hasOwn(keys, provider)) {
             delete keys[provider];
@@ -204,20 +276,15 @@ export class KeychainManager {
     /** Returns true only when the native store was available and checked. */
     private async clear(): Promise<boolean> {
         if (keytar) {
-            const credentials: { account: string }[] = await keytar.findCredentials(SERVICE_NAME);
-            for (const { account } of credentials) {
-                if (!account.startsWith(this.accountPrefix)) continue;
-                const deleted = await keytar.deletePassword(SERVICE_NAME, account);
-                if (!deleted && await keytar.getPassword(SERVICE_NAME, account)) {
-                    throw new Error('Could not clear the system keychain. Unlock it and retry the reset.');
-                }
-            }
+            const known = await this.slots();
+            for (const slot of known) await this.deleteNative(slot);
+            await unlinkIfPresent(this.accountIndex);
         }
 
         // Remove the fallback first so it cannot reappear when keys.enc is removed.
         await unlinkIfPresent(this.keysFilePath.replace(/\.enc$/, '.json'));
         await unlinkIfPresent(this.keysFilePath);
-        await unlinkIfPresent(join(homedir(), CONFIG_DIR, MASTER_KEY_FILE));
+        await unlinkIfPresent(join(dirname(this.keysFilePath), MASTER_KEY_FILE));
         return keytar !== null;
     }
 

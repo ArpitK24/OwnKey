@@ -219,3 +219,52 @@ it('keeps a live writer protected while another client waits for its lock', asyn
     await contender;
     expect(running).toBe(true);
 });
+
+it('refreshes a cached legacy account after rotation and refuses it after reset', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const writer = new ConfigManager(store);
+    const reader = new ConfigManager(store);
+    const second = new ConfigManager(store);
+    await store.setApiKey('gemini', 'legacy');
+    await writer.save({ ...await writer.load(), activeProvider: 'gemini' });
+    await reader.load();
+    await second.load();
+    await writer.setProvider('gemini', 'replacement');
+    expect((await reader.providerSnapshot()).apiKey).toBe('replacement');
+    await writer.reset();
+    await store.setApiKey('gemini', 'retained');
+    await expect(second.providerSnapshot()).rejects.toThrow('Active provider changed');
+});
+
+it('refuses to resume a failed cleanup after new setup or database changes', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const { rmdirSync } = await import('fs');
+    const manager = new ConfigManager(store);
+    for (const change of ['provider', 'database']) {
+        mkdirSync(path);
+        await expect(manager.reset()).rejects.toThrow('Credential cleanup was interrupted');
+        rmdirSync(path);
+        if (change === 'provider') await manager.setProvider('gemini', 'new');
+        else await manager.setDatabaseUrl('postgres://example/db');
+        await expect(manager.resumeReset()).rejects.toThrow('No pending reset');
+        if (change === 'provider') {
+            expect(await manager.getApiKey()).toBe('new');
+            await manager.reset();
+        } else expect((await manager.load()).databaseUrl).toBe('postgres://example/db');
+    }
+});
+
+it.runIf(process.platform === 'linux').each(['legacy hostname', 'other PID namespace'])('preserves locks from %s', async kind => {
+    const { createHash } = await import('crypto');
+    const { hostname } = await import('os');
+    const identity = kind === 'legacy hostname' ? hostname() : JSON.stringify([
+        hostname(), readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(), 'pid:[1234567]',
+    ]);
+    const host = createHash('sha256').update(identity).digest('hex').slice(0, 24);
+    const marker = join(path + '.lock', host + '-2147483647-' + 'a'.repeat(32));
+    mkdirSync(marker, { recursive: true });
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValueOnce(now).mockReturnValue(now + 6000);
+    await expect(store.withStoreLock(async () => true)).rejects.toThrow('busy');
+    expect(existsSync(marker)).toBe(true);
+});

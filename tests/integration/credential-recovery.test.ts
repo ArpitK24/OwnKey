@@ -84,3 +84,26 @@ it('recovers a lock left by a terminated writer', async () => {
     expect(reset.code, reset.out).toBe(0);
     expect(existsSync(join(home, '.ownkey', 'keys.enc.lock'))).toBe(false);
 });
+
+it('resumes a partial cleanup and rejects the same retry after setup changes', async () => {
+    const { rmdirSync } = await import('fs');
+    const home = makeHome();
+    const dir = join(home, '.ownkey');
+    const blocked = join(dir, 'keys.enc');
+    mkdirSync(blocked, { recursive: true });
+    const failed = await ownkey(['config', '--reset', '--yes'], { home });
+    expect(failed.code).toBe(1);
+    expect(failed.out).toContain('--resume-reset');
+    rmdirSync(blocked);
+    const resume = () => ownkey(['config', '--resume-reset'], { home });
+    const resumed = await resume();
+    expect(resumed.code, resumed.out).toBe(0);
+    expect((await ownkey(['config', '--provider', 'gemini', '--api-key', 'fake-key'], { home })).code).toBe(0);
+    const settings = readFileSync(join(dir, 'config.json'));
+    const keys = readFileSync(blocked);
+    const stale = await resume();
+    expect(stale.code).toBe(1);
+    expect(stale.out).toContain('No pending reset');
+    expect(readFileSync(join(dir, 'config.json'))).toEqual(settings);
+    expect(readFileSync(blocked)).toEqual(keys);
+});
