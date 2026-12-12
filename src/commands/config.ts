@@ -91,12 +91,16 @@ async function handleReset(skipConfirm: boolean): Promise<void> {
     if (!skipConfirm) {
         if (!process.stdin.isTTY) fail('Add --yes to reset without a prompt');
         const { confirm } = await inquirer.prompt([
-            { type: 'confirm', name: 'confirm', message: 'Reset configuration to defaults?', default: false },
+            { type: 'confirm', name: 'confirm', message: 'Reset configuration and delete stored provider keys?', default: false },
         ]);
         if (!confirm) return;
     }
-    await configManager.reset();
-    logger.success('Configuration and stored API keys reset');
+    const checkedKeychain = await configManager.reset();
+    if (checkedKeychain) {
+        logger.success('Configuration and stored API keys reset');
+    } else {
+        logger.warn('Configuration and file-backed keys reset. OS keychain unchecked. Run reset with keychain access to clear any remaining keys.');
+    }
 }
 
 async function handleFlagBasedConfig(options: any): Promise<void> {

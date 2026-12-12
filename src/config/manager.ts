@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { replaceFile } from '../utils/replace-file.js';
 import { Config, ConfigError, AIProvider } from '../types/index.js';
 import { readFile, mkdir } from 'fs/promises';
@@ -6,7 +6,7 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
-import { keychainManager } from './keychain.js';
+import { keychainManager, type CredentialSlot } from './keychain.js';
 import { DEFAULT_CONFIG, CONFIG_DIR, CONFIG_FILE } from './defaults.js';
 
 function openAIEndpoint(endpoint?: string): string {
@@ -17,11 +17,34 @@ function openAIKeySlot(endpoint?: string): `openai:${string}` {
     return `openai:${createHash('sha256').update(openAIEndpoint(endpoint)).digest('hex')}`;
 }
 
+function credentialSlot(config: Config, provider: AIProvider): CredentialSlot {
+    const version = config.keyVersions?.[provider];
+    const settings = config.providers.openai;
+    if (version) {
+        const hash = createHash('sha256').update(version);
+        if (provider === 'openai') hash.update(openAIEndpoint(settings?.endpoint));
+        return `${provider}:${hash.digest('hex')}`;
+    }
+    if (provider === 'openai' && settings?.endpointScopedKey) return openAIKeySlot(settings.endpoint);
+    return provider;
+}
+
+// Older releases read only endpoint and use a provider-wide key. Give them a
+// non-network URL so they cannot send that key to the newly selected service.
+const SCOPED_ENDPOINT = 'ownkey:requires-scoped-credentials';
+
+function serialize(config: Config): string {
+    const openai = config.providers.openai;
+    if (!config.keyVersions?.openai && !openai?.endpointScopedKey) return JSON.stringify(config, null, 2);
+    const stored = { ...openai, scopedEndpoint: openAIEndpoint(openai?.endpoint), endpoint: SCOPED_ENDPOINT };
+    return JSON.stringify({ ...config, providers: { ...config.providers, openai: stored } }, null, 2);
+}
+
 export class ConfigManager {
     private configPath: string;
     private config: Config | null = null;
 
-    constructor() {
+    constructor(private readonly keys = keychainManager) {
         this.configPath = join(homedir(), CONFIG_DIR, CONFIG_FILE);
     }
 
@@ -52,6 +75,15 @@ export class ConfigManager {
             const content = await readFile(this.configPath, 'utf-8');
             const loaded = JSON.parse(content);
 
+            const openai = loaded.providers?.openai;
+            if (openai?.endpoint === SCOPED_ENDPOINT) {
+                if (!openai.scopedEndpoint || !(loaded.keyVersions?.openai || openai.endpointScopedKey)) {
+                    throw new Error('Incomplete OpenAI endpoint configuration');
+                }
+                openai.endpoint = openai.scopedEndpoint;
+                delete openai.scopedEndpoint;
+            }
+
             // Merge with defaults to ensure all fields exist
             this.config = {
                 ...DEFAULT_CONFIG,
@@ -77,7 +109,7 @@ export class ConfigManager {
         await this.ensureConfigDir();
 
         try {
-            const content = JSON.stringify(config, null, 2);
+            const content = serialize(config);
             await replaceFile(this.configPath, content);
             this.config = config;
             logger.verbose('Saved configuration to file');
@@ -86,41 +118,39 @@ export class ConfigManager {
         }
     }
 
-    async update(updates: Partial<Config>): Promise<void> {
-        const current = await this.load();
-        const updated = {
-            ...current,
-            ...updates,
-            providers: {
-                ...current.providers,
-                ...updates.providers,
-            },
-            defaults: {
-                ...current.defaults,
-                ...updates.defaults,
-            },
-        };
-        await this.save(updated);
+    // A database update also replaces config.json. Reload inside the same lock
+    // so it cannot restore a stale provider selection after setup or reset.
+    private async changeSettings(change: (config: Config) => void): Promise<void> {
+        await this.keys.withStoreLock(async () => {
+            this.config = null;
+            const config = structuredClone(await this.load());
+            change(config);
+            await this.save(config);
+        });
     }
 
-    /**
-     * Save the optional Postgres connection string (Supabase or any Postgres).
-     */
+    async update(updates: Partial<Config>): Promise<void> {
+        await this.changeSettings(config => {
+            const providers = { ...config.providers, ...updates.providers };
+            const defaults = { ...config.defaults, ...updates.defaults };
+            Object.assign(config, updates, { providers, defaults });
+        });
+    }
+
     async setDatabaseUrl(url: string): Promise<void> {
-        const config = await this.load();
-        config.databaseUrl = url;
-        // Clear legacy fields so there is a single source of truth
-        delete config.supabaseUrl;
-        delete config.supabaseServiceRoleKey;
-        await this.save(config);
+        await this.changeSettings(config => {
+            config.databaseUrl = url;
+            delete config.supabaseUrl;
+            delete config.supabaseServiceRoleKey;
+        });
     }
 
     async clearDatabase(): Promise<void> {
-        const config = await this.load();
-        delete config.databaseUrl;
-        delete config.supabaseUrl;
-        delete config.supabaseServiceRoleKey;
-        await this.save(config);
+        await this.changeSettings(config => {
+            delete config.databaseUrl;
+            delete config.supabaseUrl;
+            delete config.supabaseServiceRoleKey;
+        });
     }
 
     /**
@@ -145,30 +175,41 @@ export class ConfigManager {
         model?: string,
         endpoint?: string
     ): Promise<void> {
-        const current = await this.load();
-        const existing = current.providers[provider];
-        const existingEndpoint = provider === 'openai' ? current.providers.openai?.endpoint : undefined;
-        if (provider === 'openai' && endpoint !== undefined &&
-            openAIEndpoint(endpoint) !== openAIEndpoint(existingEndpoint) && !apiKey) {
-            throw new ConfigError('Provide --api-key when changing the OpenAI-compatible endpoint.');
-        }
+        await this.keys.withStoreLock(async store => {
+            this.config = null;
+            const current = await this.load();
+            const oldEndpoint = current.providers.openai?.endpoint;
+            if (provider === 'openai' && endpoint !== undefined &&
+                openAIEndpoint(endpoint) !== openAIEndpoint(oldEndpoint) && !apiKey) {
+                throw new ConfigError('Provide --api-key when changing the OpenAI-compatible endpoint.');
+            }
 
-        const config: Config = { ...current, activeProvider: provider, providers: { ...current.providers } };
-        config.providers[provider] = {
-            ...existing,
-            ...(model ? { model } : {}),
-            ...(endpoint !== undefined ? { endpoint } : {}),
-        };
+            const config: Config = { ...current, activeProvider: provider, providers: { ...current.providers } };
+            config.providers[provider] = {
+                ...current.providers[provider],
+                ...(model ? { model } : {}),
+                ...(endpoint !== undefined ? { endpoint } : {}),
+            };
+            if (!apiKey) {
+                if (provider !== 'ollama' && !await this.getApiKey(provider, { config, readOnly: true })) {
+                    throw new ConfigError(`--api-key is required for ${provider}`);
+                }
+                return this.save(config);
+            }
 
-        // Stage OpenAI credentials in a separate slot so either config version reads the right key.
-        if (provider === 'openai' && apiKey) {
-            const settings = config.providers.openai!;
-            await keychainManager.setApiKey(openAIKeySlot(settings.endpoint), apiKey);
-            settings.endpointScopedKey = true;
-        } else if (apiKey) {
-            await keychainManager.setApiKey(provider, apiKey);
-        }
-        await this.save(config);
+            config.keyVersions = { ...current.keyVersions, [provider]: randomUUID() };
+            const slot = credentialSlot(config, provider);
+            await store.put(slot, apiKey);
+            try {
+                await this.save(config);
+            } catch (error) {
+                await store.remove(slot).catch(() => logger.warn('An unused staged key remains. Retry cleanup with config --reset.'));
+                throw error;
+            }
+            if (current.keyVersions?.[provider] || (provider === 'openai' && current.providers.openai?.endpointScopedKey)) {
+                await store.remove(credentialSlot(current, provider)).catch(() => logger.warn('The previous credential could not be removed.'));
+            }
+        });
     }
 
     async getApiKey(provider?: AIProvider, options: { readOnly?: boolean; config?: Config } = {}): Promise<string | null> {
@@ -180,9 +221,7 @@ export class ConfigManager {
             return null;
         }
 
-        const openai = config.providers.openai;
-        const slot = targetProvider === 'openai' && openai?.endpointScopedKey ? openAIKeySlot(openai.endpoint) : targetProvider;
-        return await keychainManager.getApiKey(slot, { readOnly: options.readOnly });
+        return this.keys.getApiKey(credentialSlot(config, targetProvider), { readOnly: options.readOnly });
     }
 
     async validate(): Promise<{ valid: boolean; errors: string[] }> {
@@ -211,9 +250,15 @@ export class ConfigManager {
         }
     }
 
-    async reset(): Promise<void> {
-        await keychainManager.clearApiKeys();
-        await this.save(DEFAULT_CONFIG);
+    async reset(): Promise<boolean> {
+        return this.keys.withStoreLock(async store => {
+            await this.save(structuredClone(DEFAULT_CONFIG));
+            try {
+                return await store.clear();
+            } catch (error) {
+                throw new ConfigError('Settings reset. Credential cleanup was interrupted. Some keys may have been deleted. Retry ownkey config --reset.', error);
+            }
+        });
     }
 }
 

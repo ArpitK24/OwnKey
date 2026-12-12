@@ -49,6 +49,8 @@ export interface Config {
             model?: string;
         };
     };
+    /** A fresh identifier lets the config rename commit a key rotation. */
+    keyVersions?: Partial<Record<AIProvider, string>>;
     activeProvider?: AIProvider;
     defaults: {
         maxFileSize: string;

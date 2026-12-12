@@ -369,7 +369,9 @@ Outside an interactive terminal (pipes, scripts, CI), or with `OWNKEY_NO_UI=1` s
 | `--reset` | Clear stored provider keys and reset configuration to defaults. |
 | `-y, --yes` | Skip confirmation prompts. |
 
-When switching OpenAI-compatible endpoints, pass `--api-key` with the key for the new endpoint. OwnKey stores new OpenAI-compatible keys by endpoint. Keys from older versions continue to work with the existing configuration.
+When switching OpenAI-compatible endpoints, pass `--api-key` with the key for the new endpoint. OwnKey stores new OpenAI-compatible keys by endpoint. Keys from older versions continue to work with the existing configuration. After you save a new OpenAI-compatible key, older CLIs cannot use the new endpoint. Use separate home directories for mixed versions. For rollback, restore a matching backup of the configuration and credentials.
+
+Reset publishes defaults before deleting credentials. If cleanup fails, retry `ownkey config --reset` after resolving the reported error. When the OS keychain is unavailable or `OWNKEY_NO_KEYCHAIN=1` is set, reset clears file-backed credentials only. Run reset with keychain access to clear native entries.
 
 #### `ownkey doctor [path]`
 

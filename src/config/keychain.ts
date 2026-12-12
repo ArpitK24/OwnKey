@@ -27,7 +27,7 @@ const SERVICE_NAME = 'ownkey-cli';
 const LEGACY_PASSWORD = 'ownkey-local-encryption-key';
 const MASTER_KEY_FILE = 'master.key';
 
-type CredentialSlot = AIProvider | `openai:${string}`;
+export type CredentialSlot = AIProvider | `${AIProvider}:${string}`;
 
 async function unlinkIfPresent(path: string): Promise<void> {
     try {
@@ -71,7 +71,11 @@ export class KeychainManager {
 
     // Serialize read-modify-write across CLI processes, including first master key creation.
     // Never steal a slow writer's lock or overwrite an undecryptable store.
-    private async withStoreLock<T>(operation: () => Promise<T>): Promise<T> {
+    async withStoreLock<T>(operation: (store: {
+        put: (slot: CredentialSlot, key: string) => Promise<void>;
+        remove: (slot: CredentialSlot) => Promise<void>;
+        clear: () => Promise<boolean>;
+    }) => Promise<T>): Promise<T> {
         await this.ensureKeysDir();
         const lock = this.keysFilePath + '.lock';
         const deadline = Date.now() + 5000;
@@ -86,13 +90,21 @@ export class KeychainManager {
             }
         }
         try {
-            return await operation();
+            return await operation({
+                put: this.put.bind(this),
+                remove: this.remove.bind(this),
+                clear: this.clear.bind(this),
+            });
         } finally {
             await rmdir(lock);
         }
     }
 
     async setApiKey(provider: CredentialSlot, apiKey: string): Promise<void> {
+        await this.withStoreLock(store => store.put(provider, apiKey));
+    }
+
+    private async put(provider: CredentialSlot, apiKey: string): Promise<void> {
         const accountName = `${provider}-api-key`;
 
         if (this.useKeychain) {
@@ -107,11 +119,9 @@ export class KeychainManager {
         }
 
         // Fallback to encrypted file
-        await this.withStoreLock(async () => {
-            const keys = await this.loadKeysFromFile();
-            keys[provider] = apiKey;
-            await this.saveKeysToFile(keys);
-        });
+        const keys = await this.loadKeysFromFile();
+        keys[provider] = apiKey;
+        await this.saveKeysToFile(keys);
         logger.verbose(`Stored ${provider} API key in encrypted file`);
     }
 
@@ -141,46 +151,37 @@ export class KeychainManager {
     }
 
     async deleteApiKey(provider: AIProvider): Promise<void> {
-        const accountName = `${provider}-api-key`;
+        await this.withStoreLock(store => store.remove(provider));
+    }
 
-        if (this.useKeychain) {
-            try {
-                await keytar.deletePassword(SERVICE_NAME, accountName);
-                logger.verbose(`Deleted ${provider} API key from system keychain`);
-            } catch (error) {
-                // Ignore errors
+    private async remove(provider: CredentialSlot): Promise<void> {
+        if (keytar) await keytar.deletePassword(SERVICE_NAME, `${provider}-api-key`);
+        const keys = await this.loadKeysFromFile();
+        if (Object.hasOwn(keys, provider)) {
+            delete keys[provider];
+            await this.saveKeysToFile(keys);
+        }
+    }
+
+    /** Returns true only when the native store was available and checked. */
+    private async clear(): Promise<boolean> {
+        if (keytar) {
+            const knownAccounts = new Set(AI_PROVIDERS.map(provider => `${provider}-api-key`));
+            const credentials: { account: string }[] = await keytar.findCredentials(SERVICE_NAME);
+            for (const { account } of credentials) {
+                if (!knownAccounts.has(account) && !/^(openai|anthropic|gemini|ollama):[a-f0-9]{64}-api-key$/.test(account)) continue;
+                const deleted = await keytar.deletePassword(SERVICE_NAME, account);
+                if (!deleted && await keytar.getPassword(SERVICE_NAME, account)) {
+                    throw new Error('Could not clear the system keychain. Unlock it and retry the reset.');
+                }
             }
         }
 
-        // Also delete from file
-        await this.withStoreLock(async () => {
-            const keys = await this.loadKeysFromFile();
-            delete keys[provider];
-            await this.saveKeysToFile(keys);
-        });
-        logger.verbose(`Deleted ${provider} API key from encrypted file`);
-    }
-
-    /** Explicit reset can discard an unreadable store. Updates still require decryption. */
-    async clearApiKeys(): Promise<void> {
-        await this.withStoreLock(async () => {
-            if (keytar) {
-                const knownAccounts = new Set(AI_PROVIDERS.map(provider => `${provider}-api-key`));
-                const credentials: { account: string }[] = await keytar.findCredentials(SERVICE_NAME);
-                for (const { account } of credentials) {
-                    if (!knownAccounts.has(account) && !/^openai:[a-f0-9]{64}-api-key$/.test(account)) continue;
-                    const deleted = await keytar.deletePassword(SERVICE_NAME, account);
-                    if (!deleted && await keytar.getPassword(SERVICE_NAME, account)) {
-                        throw new Error('Could not clear the system keychain. Unlock it and retry the reset.');
-                    }
-                }
-            }
-
-            // Remove the fallback first so it cannot reappear when keys.enc is removed.
-            await unlinkIfPresent(this.keysFilePath.replace(/\.enc$/, '.json'));
-            await unlinkIfPresent(this.keysFilePath);
-            await unlinkIfPresent(join(homedir(), CONFIG_DIR, MASTER_KEY_FILE));
-        });
+        // Remove the fallback first so it cannot reappear when keys.enc is removed.
+        await unlinkIfPresent(this.keysFilePath.replace(/\.enc$/, '.json'));
+        await unlinkIfPresent(this.keysFilePath);
+        await unlinkIfPresent(join(homedir(), CONFIG_DIR, MASTER_KEY_FILE));
+        return keytar !== null;
     }
 
     private async loadKeysFromFile(migrate = false): Promise<Record<string, string>> {

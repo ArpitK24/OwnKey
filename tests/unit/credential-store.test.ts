@@ -84,11 +84,7 @@ it('rechecks legacy data when an update and deletion finish before migration', a
 
 it('keeps OpenAI keys paired with their endpoints through failed writes and config changes', async () => {
     const { ConfigManager } = await import('../../src/config/manager');
-    const { keychainManager } = await import('../../src/config/keychain');
-    vi.spyOn(keychainManager, 'getApiKey').mockImplementation(store.getApiKey.bind(store));
-    vi.spyOn(keychainManager, 'setApiKey').mockImplementation(store.setApiKey.bind(store));
-    vi.spyOn(keychainManager, 'clearApiKeys').mockImplementation(store.clearApiKeys.bind(store));
-    const manager = new ConfigManager();
+    const manager = new ConfigManager(store);
     const first = 'https://first.example/v1';
     const second = 'https://second.example/v1';
     await store.setApiKey('openai', 'legacy-key');
@@ -103,20 +99,85 @@ it('keeps OpenAI keys paired with their endpoints through failed writes and conf
     await expect(manager.setProvider('openai', 'replacement', undefined, second)).rejects.toThrow('interruption');
     expect(readFileSync(configPath, 'utf8')).toBe(before);
     expect((await manager.load()).providers.openai?.endpoint).toBe(first);
-    expect(await new ConfigManager().getApiKey()).toBe('legacy-key');
+    expect(await new ConfigManager(store).getApiKey()).toBe('legacy-key');
 
     state.interrupt = 'config.json';
     await expect(manager.setProvider('openai', 'replacement', undefined, second)).rejects.toThrow('Failed to save configuration');
     expect(readFileSync(configPath, 'utf8')).toBe(before);
-    expect(await new ConfigManager().getApiKey()).toBe('legacy-key');
+    expect(await new ConfigManager(store).getApiKey()).toBe('legacy-key');
 
     state.interrupt = '';
     await manager.setProvider('openai', 'replacement', undefined, second);
     expect((await manager.load()).providers.openai?.endpoint).toBe(second);
-    expect(await new ConfigManager().getApiKey()).toBe('replacement');
+    expect(await new ConfigManager(store).getApiKey()).toBe('replacement');
+    const legacyEndpoint = JSON.parse(readFileSync(configPath, 'utf8')).providers.openai.endpoint;
+    expect(new URL(legacyEndpoint).protocol).toBe('ownkey:');
+    expect((await new ConfigManager(store).load()).providers.openai?.endpoint).toBe(second);
     expect(await manager.getApiKey('openai', { config: previousConfig })).toBe('legacy-key');
 
     await manager.reset();
     expect(await store.getApiKey('openai')).toBeNull();
+    expect(readdirSync(dir)).toEqual(['config.json']);
+});
+
+it.each(['openai', 'gemini', 'anthropic'] as const)('retains the active %s key when a rotation fails to publish', async provider => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const manager = new ConfigManager(store);
+    await manager.setProvider(provider, 'old');
+    state.interrupt = 'config.json';
+    await expect(manager.setProvider(provider, 'new')).rejects.toThrow('Failed to save configuration');
+    expect(await new ConfigManager(store).getApiKey()).toBe('old');
+    state.interrupt = '';
+    await manager.setProvider(provider, 'new');
+    expect(await new ConfigManager(store).getApiKey()).toBe('new');
+});
+
+it('preserves keys when reset cannot publish defaults', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const manager = new ConfigManager(store);
+    await manager.setProvider('gemini', 'original');
+    state.interrupt = 'config.json';
+    await expect(manager.reset()).rejects.toThrow('Failed to save configuration');
+    expect(await new ConfigManager(store).getApiKey()).toBe('original');
+});
+
+it('reports a partial reset and supports retry after a cleanup error', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const manager = new ConfigManager(store);
+    await manager.setProvider('gemini', 'original');
+    const { unlinkSync, rmdirSync } = await import('fs');
+    unlinkSync(path);
+    mkdirSync(path);
+    await expect(manager.reset()).rejects.toThrow('Settings reset. Credential cleanup was interrupted');
+    expect((await new ConfigManager(store).load()).activeProvider).toBeUndefined();
+    rmdirSync(path);
+    expect(await manager.reset()).toBe(false);
+    expect(readdirSync(dir)).toEqual(['config.json']);
+});
+
+it('serializes reset behind a setup paused just before publishing settings', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const setup = new ConfigManager(store);
+    const reset = new ConfigManager(store);
+    let resume!: () => void;
+    let ready!: () => void;
+    const paused = new Promise<void>(resolve => { ready = resolve; });
+    const released = new Promise<void>(resolve => { resume = resolve; });
+    const save = setup.save.bind(setup);
+    vi.spyOn(setup, 'save').mockImplementationOnce(async config => {
+        ready();
+        await released;
+        return save(config);
+    });
+    const setting = setup.setProvider('openai', 'staged');
+    await paused;
+    const resetting = reset.reset();
+    try {
+        expect(existsSync(path + '.lock')).toBe(true);
+    } finally {
+        resume();
+    }
+    await Promise.all([setting, resetting]);
+    expect((await new ConfigManager(store).load()).activeProvider).toBeUndefined();
     expect(readdirSync(dir)).toEqual(['config.json']);
 });

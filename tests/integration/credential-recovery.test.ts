@@ -30,7 +30,7 @@ it('explicitly resets an unreadable store and allows provider setup to work agai
 
     const reset = await ownkey(['config', '--reset', '--yes'], { home });
     expect(reset.code, reset.out).toBe(0);
-    expect(reset.out).toContain('stored API keys reset');
+    expect(reset.out).toContain('OS keychain unchecked');
     expect(existsSync(join(dir, 'keys.enc'))).toBe(false);
     expect(existsSync(join(dir, 'keys.json'))).toBe(false);
     const configured = await ownkey(['config', '--provider', 'gemini', '--api-key', 'test-key'], { home });
