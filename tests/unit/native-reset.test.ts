@@ -219,3 +219,58 @@ it('requires a fresh confirmation for a legacy pending reset with no recorded sc
     expect(await manager.reset()).toBe(true);
     expect(state.accounts.size).toBe(0);
 });
+
+it('keeps new reset authorization invisible to older resume commands', async () => {
+    const { readFileSync } = await import('fs');
+    state.home = makeHome();
+    await (await openHome()).manager.setProvider('gemini', 'test-key');
+    expect(await (await openHome(true)).manager.reset()).toBe(false);
+    const file = join(state.home, '.ownkey', 'config.json');
+    const record = JSON.parse(readFileSync(file, 'utf8'));
+    // Both older CLIs require pendingReset to be truthy before deleting keys.
+    expect(record).not.toHaveProperty('pendingReset');
+    expect(record).not.toHaveProperty('pendingResetScope');
+    expect(record.scopedReset).toEqual({
+        version: 2, scope: expect.stringMatching(/^[a-f0-9]{64}$/),
+        slots: [expect.stringMatching(/^gemini:[a-f0-9]{64}$/)],
+    });
+    expect(await (await openHome()).manager.resumeReset()).toBe(true);
+    expect(state.accounts.size).toBe(0);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).not.toHaveProperty('scopedReset');
+});
+
+it('can finish a previous scoped reset only through its original path', async () => {
+    const { readFileSync, symlinkSync } = await import('fs');
+    const home = makeHome();
+    state.home = home;
+    await (await openHome()).manager.setProvider('gemini', 'old-scoped');
+    await (await openHome(true)).manager.reset();
+    const file = join(home, '.ownkey', 'config.json');
+    const { scopedReset, ...settings } = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...settings, pendingReset: scopedReset.slots, pendingResetScope: scopedReset.scope }));
+    state.home = join(makeHome(), 'alias');
+    symlinkSync(home, state.home, 'junction');
+    await expect((await openHome()).manager.resumeReset()).rejects.toThrow('original path');
+    expect([...state.accounts.values()]).toContain('old-scoped');
+    state.home = home;
+    expect(await (await openHome()).manager.resumeReset()).toBe(true);
+    expect(state.accounts.size).toBe(0);
+});
+
+it.each(['unknown version', 'invalid slots', 'missing scope', 'mixed records'])('refuses %s before cleanup', async kind => {
+    const { readFileSync } = await import('fs');
+    state.home = makeHome();
+    await (await openHome()).manager.setProvider('gemini', 'keep');
+    await (await openHome(true)).manager.reset();
+    const file = join(state.home, '.ownkey', 'config.json');
+    const settings = JSON.parse(readFileSync(file, 'utf8'));
+    if (kind === 'unknown version') settings.scopedReset.version++;
+    if (kind === 'invalid slots') settings.scopedReset.slots = ['bad'];
+    if (kind === 'missing scope') delete settings.scopedReset.scope;
+    if (kind === 'mixed records') settings.pendingReset = [];
+    const before = JSON.stringify(settings);
+    writeFileSync(file, before);
+    await expect((await openHome()).manager.resumeReset()).rejects.toThrow('Failed to load');
+    expect(readFileSync(file, 'utf8')).toBe(before);
+    expect([...state.accounts.values()]).toContain('keep');
+});
