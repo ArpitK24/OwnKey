@@ -4,7 +4,7 @@ import { join } from 'path';
 import { makeHome } from '../helpers/cli';
 import { Encryption } from '../../src/utils/encryption';
 
-const state = vi.hoisted(() => ({ home: '', interrupt: '' }));
+const state = vi.hoisted(() => ({ home: '', interrupt: '', readError: '' }));
 vi.mock('os', async importOriginal => ({
     ...await importOriginal<typeof import('os')>(), homedir: () => state.home,
 }));
@@ -12,6 +12,12 @@ vi.mock('fs/promises', async importOriginal => {
     const fs = await importOriginal<typeof import('fs/promises')>();
     return {
         ...fs,
+        readFile: async (file: string, encoding: BufferEncoding) => {
+            if (state.readError && file.endsWith('config.json')) {
+                throw Object.assign(new Error('Simulated read failure'), { code: state.readError });
+            }
+            return fs.readFile(file, encoding);
+        },
         rename: async (from: string, to: string) => {
             if (state.interrupt && to.endsWith(state.interrupt)) throw new Error('Simulated interruption');
             await fs.rename(from, to);
@@ -26,6 +32,7 @@ let store: import('../../src/config/keychain').KeychainManager;
 beforeEach(async () => {
     vi.stubEnv('OWNKEY_NO_KEYCHAIN', '1');
     state.home = makeHome();
+    state.readError = '';
     state.interrupt = '';
     dir = join(state.home, '.ownkey');
     mkdirSync(dir);
@@ -273,4 +280,33 @@ it.runIf(process.platform === 'linux').each(['legacy hostname', 'other PID names
     vi.spyOn(Date, 'now').mockReturnValueOnce(now).mockReturnValue(now + 6000);
     await expect(store.withStoreLock(async () => true)).rejects.toThrow('busy');
     expect(existsSync(marker)).toBe(true);
+});
+
+it.each(['EACCES', 'EPERM'])('allows only confirmed reset to replace unreadable settings (%s)', async code => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const manager = new ConfigManager(store);
+    await manager.setProvider('gemini', 'original');
+    const file = join(dir, 'config.json');
+    const before = readFileSync(file);
+    state.readError = code;
+    await expect(manager.resumeReset()).rejects.toThrow('Failed to load');
+    expect(readFileSync(file)).toEqual(before);
+    expect(existsSync(path)).toBe(true);
+    state.interrupt = 'config.json';
+    await expect(manager.reset()).rejects.toThrow('Failed to save');
+    expect(existsSync(path)).toBe(true);
+    state.interrupt = '';
+    expect(await manager.reset()).toBe(false);
+    expect(JSON.parse(readFileSync(file, 'utf8')).ignoreLegacyKeys).toBe(true);
+    expect(existsSync(path)).toBe(false);
+});
+
+it('preserves credentials on unrelated settings I/O failures', async () => {
+    const { ConfigManager } = await import('../../src/config/manager');
+    const manager = new ConfigManager(store);
+    await manager.setProvider('gemini', 'original');
+    state.readError = 'EIO';
+    await expect(manager.reset()).rejects.toThrow('Failed to load');
+    state.readError = '';
+    expect(await new ConfigManager(store).getApiKey()).toBe('original');
 });

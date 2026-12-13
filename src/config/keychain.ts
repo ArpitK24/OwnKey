@@ -153,7 +153,7 @@ export class KeychainManager {
         put: (slot: CredentialSlot, key: string) => Promise<void>;
         remove: (slot: CredentialSlot) => Promise<void>;
         remember: (slots: CredentialSlot[]) => Promise<void>;
-        clear: () => Promise<boolean>;
+        prepareReset: () => { scope: string; clear: () => Promise<boolean> };
     }) => Promise<T>): Promise<T> {
         await this.ensureKeysDir();
         const lock = this.keysFilePath + '.lock';
@@ -176,7 +176,7 @@ export class KeychainManager {
                 put: this.put.bind(this),
                 remove: this.remove.bind(this),
                 remember: this.remember.bind(this),
-                clear: this.clear.bind(this),
+                prepareReset: this.prepareReset.bind(this),
             });
         } finally {
             await rmdir(marker).catch(error => {
@@ -211,8 +211,15 @@ export class KeychainManager {
         if (known.size !== before) await replaceFile(this.accountIndex, JSON.stringify([...known]));
     }
 
-    private async deleteNative(slot: string): Promise<void> {
-        for (const prefix of this.usePreviousPrefix ? [this.accountPrefix, this.previousPrefix] : [this.accountPrefix]) {
+    private nativePrefixes(): string[] {
+        return this.usePreviousPrefix ? [this.accountPrefix, this.previousPrefix] : [this.accountPrefix];
+    }
+
+    private async deleteNative(slot: string, prefixes = this.nativePrefixes()): Promise<void> {
+        for (const prefix of prefixes) {
+            if (prefix !== this.accountPrefix && !this.usePreviousPrefix) {
+                throw new Error('Credential alias changed during cleanup.');
+            }
             const account = `${prefix}${slot}-api-key`;
             const deleted = await keytar.deletePassword(SERVICE_NAME, account);
             if (!deleted && await keytar.getPassword(SERVICE_NAME, account)) {
@@ -289,13 +296,21 @@ export class KeychainManager {
         }
     }
 
+    // Bind the comparison and the actual deletion to one snapshot under the writer lock.
+    // Never take keychain account names from a settings file.
+    private prepareReset() {
+        const prefixes = this.nativePrefixes();
+        const scope = createHash('sha256').update(JSON.stringify(prefixes)).digest('hex');
+        return { scope, clear: () => this.clear(prefixes) };
+    }
+
     /** Returns true only when the native store was available and checked. */
-    private async clear(): Promise<boolean> {
+    private async clear(prefixes: string[]): Promise<boolean> {
         if (keytar) {
             const known = await this.slots();
             // Before the index, provider-wide accounts used predictable home-prefixed names.
             for (const provider of AI_PROVIDERS) known.add(provider);
-            for (const slot of known) await this.deleteNative(slot);
+            for (const slot of known) await this.deleteNative(slot, prefixes);
             await unlinkIfPresent(this.accountIndex);
         }
 

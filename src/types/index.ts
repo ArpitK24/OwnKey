@@ -53,6 +53,8 @@ export interface Config {
     keyVersions?: Partial<Record<AIProvider, string>>;
     /** After reset, do not reattach shared pre-versioning credentials. */
     ignoreLegacyKeys?: boolean;
+    /** Fingerprint of the physical and legacy keychain prefixes confirmed for reset. */
+    pendingResetScope?: string;
     pendingReset?: (AIProvider | `${AIProvider}:${string}`)[];
     activeProvider?: AIProvider;
     defaults: {

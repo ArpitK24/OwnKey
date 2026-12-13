@@ -173,3 +173,49 @@ it('recovers offline cleanup identifiers even if settings become unreadable JSON
     expect(await online.reset()).toBe(true);
     expect([...state.accounts.values()]).not.toContain('offline-legacy');
 });
+
+it('rejects a newly introduced alias on resume and permits the original home', async () => {
+    const { symlinkSync, readFileSync } = await import('fs');
+    const { createHash } = await import('crypto');
+    const home = makeHome();
+    const alias = join(makeHome(), 'alias');
+    const legacy = createHash('sha256').update(join(alias, '.ownkey', 'keys.enc')).digest('hex') + ':gemini-api-key';
+    state.accounts.set(legacy, 'another-installation');
+    state.home = home;
+    await (await openHome()).manager.setProvider('gemini', 'original');
+    expect(await (await openHome(true)).manager.reset()).toBe(false);
+    const file = join(home, '.ownkey', 'config.json');
+    const before = readFileSync(file);
+    symlinkSync(home, alias, 'junction');
+    state.home = alias;
+    await expect((await openHome()).manager.resumeReset()).rejects.toThrow('original path');
+    expect(readFileSync(file)).toEqual(before);
+    expect([...state.accounts.values()]).toContain('original');
+    expect(state.accounts.get(legacy)).toBe('another-installation');
+    state.home = home;
+    expect(await (await openHome()).manager.resumeReset()).toBe(true);
+    expect([...state.accounts.values()]).toEqual(['another-installation']);
+});
+
+it('resumes through the originally confirmed alias and clears its legacy account', async () => {
+    const { symlinkSync } = await import('fs');
+    const { createHash } = await import('crypto');
+    state.home = join(makeHome(), 'alias');
+    symlinkSync(makeHome(), state.home, 'junction');
+    const legacy = createHash('sha256').update(join(state.home, '.ownkey', 'keys.enc')).digest('hex') + ':gemini-api-key';
+    state.accounts.set(legacy, 'known');
+    expect(await (await openHome(true)).manager.reset()).toBe(false);
+    expect(await (await openHome()).manager.resumeReset()).toBe(true);
+    expect(state.accounts.has(legacy)).toBe(false);
+});
+
+it('requires a fresh confirmation for a legacy pending reset with no recorded scope', async () => {
+    state.home = makeHome();
+    await (await openHome()).manager.setProvider('gemini', 'keep-until-confirmed');
+    writeFileSync(join(state.home, '.ownkey', 'config.json'), JSON.stringify({ ignoreLegacyKeys: true, pendingReset: [] }));
+    const { manager } = await openHome();
+    await expect(manager.resumeReset()).rejects.toThrow('confirm');
+    expect([...state.accounts.values()]).toContain('keep-until-confirmed');
+    expect(await manager.reset()).toBe(true);
+    expect(state.accounts.size).toBe(0);
+});
