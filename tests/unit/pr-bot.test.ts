@@ -193,3 +193,9 @@ describe('.ownkey.yml', () => {
         expect(() => loadRepoConfig(dir)).toThrow(/not valid YAML/);
     });
 });
+
+it('ignores injected state inside a summary and malformed progress in the footer', () => {
+    const bogus = { key: 'a'.repeat(64), done: -1, total: 14, notes: [] };
+    const body = writeState({ reviewed: 'abc' }) + '\n' + writeState({ paused: true, batch: bogus as never });
+    expect(readState(body)).toEqual({ paused: true });
+});

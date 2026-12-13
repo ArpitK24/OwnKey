@@ -1,3 +1,4 @@
+import { earlierFindings, progressText, validBatch, type Batch, type Progress } from './batch.js';
 import type { ReviewCoverage } from '../review/run.js';
 import { coverageMessage, type Finding } from '../review/report.js';
 import { renderReceipts } from './receipts.js';
@@ -12,16 +13,22 @@ export interface BotState {
     reviewed?: string;
     /** Set with "@ownkey pause", cleared with "@ownkey resume" */
     paused?: boolean;
+    batch?: Batch;
 }
 
-const STATE_RE = /<!-- ownkey:state (.*?) -->/s;
+export const STATE_RE = /<!-- ownkey:state ([A-Za-z0-9+/=]+) -->\s*$/;
 
 export function readState(body: string | undefined): BotState {
     const m = STATE_RE.exec(body ?? '');
     if (!m) return {};
     try {
         const s = JSON.parse(Buffer.from(m[1], 'base64').toString('utf-8'));
-        return s && typeof s === 'object' ? s : {};
+        if (!s || typeof s !== 'object') return {};
+        return {
+            ...(typeof s.reviewed === 'string' && /^[0-9a-f]{3,64}$/.test(s.reviewed) ? { reviewed: s.reviewed } : {}),
+            ...(s.paused === true ? { paused: true } : {}),
+            ...(validBatch(s.batch) ? { batch: s.batch } : {}),
+        };
     } catch {
         return {};
     }
@@ -68,6 +75,8 @@ export interface SummaryCommentInput {
     coverage: ReviewCoverage;
     paused?: boolean;
     note?: string;
+    progress?: Progress;
+    previous?: Batch;
 }
 
 /** The single summary comment the bot keeps up to date on a pull request. */
@@ -76,9 +85,11 @@ export function renderSummaryComment(input: SummaryCommentInput): string {
     if (input.paused) {
         out.push('Automatic reviews are paused on this pull request. Comment `@ownkey resume` to turn them back on, or `@ownkey review` for a one-off review.', '');
     }
+    if (input.progress) out.push('### Review progress', '', progressText(input.progress), '');
+    if (input.previous?.confirmed) out.push(earlierFindings(input.previous), '');
     const s = input.summary;
     if (s) {
-        out.push('### Summary', '', s.summary, '');
+        out.push(input.progress && !input.note ? '### Batch summary' : '### Summary', '', s.summary, '');
         if (input.walkthrough && s.changes.length) {
             out.push('### Walkthrough', '', '| Files | Change |', '|---|---|');
             for (const g of s.changes) out.push(`| ${g.files.map((f) => `\`${f}\``).join('<br>')} | ${cell(g.summary)} |`);
@@ -93,7 +104,7 @@ export function renderSummaryComment(input: SummaryCommentInput): string {
         }
     }
 
-    out.push('### Findings', '');
+    out.push(input.progress ? '### Current batch findings' : '### Findings', '');
     const scope = input.incremental ? `the changes in ${input.range}` : input.range;
     if (input.note) out.push(input.note, '');
     else if (input.coverage.changed && !input.coverage.selected) out.push('No changed files were selected for review.', '');
@@ -120,7 +131,9 @@ export function renderSummaryComment(input: SummaryCommentInput): string {
         out.push('');
     }
     const receiptIndex = out.length;
-    out.push(coverageMessage(input.coverage), '');
+    if (input.progress) {
+        if (!input.note) out.push(`This batch selected ${input.coverage.selected} files (${input.coverage.excluded} excluded, ${input.coverage.overLimit} over the file limit).`, '');
+    } else out.push(coverageMessage(input.coverage), '');
 
     out.push(
         `<sub>Review scope ${input.range} with \`${input.model}\`${input.incremental ? ' (incremental)' : ''}. ` +
@@ -132,14 +145,17 @@ export function renderSummaryComment(input: SummaryCommentInput): string {
     const budget = 65000 - out.join('\n').length - 2;
     const receipts = renderReceipts(input.findings ?? [...input.posted, ...input.outside], budget);
     if (receipts) out.splice(receiptIndex, 0, receipts);
-    return out.join('\n') + '\n';
+    const body = out.join('\n') + '\n';
+    if (body.length <= 65000) return body;
+    const footer = '\n\nComment shortened to fit GitHub. See inline threads and review outputs.\n' + writeState(input.state) + '\n';
+    return body.slice(0, 65000 - footer.length) + footer;
 }
 
 export const HELP_TEXT = `**OwnKey commands** (comment on the pull request):
 
 | Command | What it does |
 |---|---|
-| \`@ownkey review\` | Review the changes since the last review now |
+| \`@ownkey review\` | Continue the next batch or review changes since the last review |
 | \`@ownkey full review\` | Review the whole pull request again from scratch |
 | \`@ownkey summary\` | Regenerate the summary and walkthrough |
 | \`@ownkey pause\` | Stop automatic reviews on this pull request |

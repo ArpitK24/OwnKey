@@ -25,7 +25,8 @@ export interface ReviewTarget {
 
 /** Work out which changed files to review, honouring .gitignore/.ownkeyignore, size and binary rules. */
 export async function prepareReview(root: string, scope: ReviewScope, maxFiles = 25, pathFilters: string[] = [],
-    onSkip?: (file: string, reason: string) => void
+    onSkip?: (file: string, reason: string) => void,
+    offset = 0
 ): Promise<ReviewTarget> {
     if (!Number.isSafeInteger(maxFiles) || maxFiles < 1) throw new Error('--max-files must be a positive integer');
     const head = reviewHead(root);
@@ -37,6 +38,7 @@ export async function prepareReview(root: string, scope: ReviewScope, maxFiles =
         .map((f) => [f.relativePath.replace(/\\/g, '/'), f] as const)
         .filter(([file]) => passesPathFilters(file, pathFilters)));
     const snapshots = new Map<string, string>();
+    const reviewable: string[] = [];
     for (const { file, deleted, regular, blob } of paths) {
         if (!regular) {
             onSkip?.(file, 'non-regular file');
@@ -48,7 +50,8 @@ export async function prepareReview(root: string, scope: ReviewScope, maxFiles =
             continue;
         }
         if (!blob) {
-            if (!metadata.has(file)) onSkip?.(file, scanner.exclusion(file) ?? 'unavailable');
+            if (metadata.has(file)) reviewable.push(file);
+            else onSkip?.(file, scanner.exclusion(file) ?? 'unavailable');
             continue;
         }
         // A working copy may be missing, recreated or different from the index.
@@ -63,11 +66,12 @@ export async function prepareReview(root: string, scope: ReviewScope, maxFiles =
             path: join(root, file), relativePath: file, extension: extname(file),
             size: Buffer.byteLength(text), lastModified: new Date(0),
         });
-        if (snapshots.size < maxFiles) snapshots.set(file, deleted ? text.replace(/^(.+)$/gm, '[deleted] $1') : text);
+        reviewable.push(file);
+        if (reviewable.length > offset && reviewable.length - offset <= maxFiles) snapshots.set(file, deleted ? text.replace(/^(.+)$/gm, '[deleted] $1') : text);
     }
-    const reviewable = paths.map(({ file }) => file).filter((f) => metadata.has(f));
-    const selected = reviewable.slice(0, maxFiles);
-    for (const skipped of reviewable.slice(selected.length)) {
+    const selected = reviewable.slice(offset, offset + maxFiles);
+    for (const earlier of reviewable.slice(0, offset)) metadata.delete(earlier);
+    for (const skipped of reviewable.slice(offset + selected.length)) {
         onSkip?.(skipped, 'max-files');
         metadata.delete(skipped);
         snapshots.delete(skipped);

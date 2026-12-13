@@ -10,7 +10,8 @@ import { anchorLine, sortFindings, type Finding } from '../review/report.js';
 import { analyzeChanges, prepareReview, reviewCoverage, type ReviewCoverage } from '../review/run.js';
 import { RepoTools, runAgentChat, type AgentStep } from '../review/agent.js';
 import { receiptUrl } from './receipts.js';
-import { readState, renderSummaryComment, SUMMARY_MARKER, HELP_TEXT, writeState, type BotState } from './comment.js';
+import { advanceBatch, batchKey, progressFor, progressText, type Progress } from './batch.js';
+import { STATE_RE, readState, renderSummaryComment, SUMMARY_MARKER, HELP_TEXT, writeState, type BotState } from './comment.js';
 import { GitHubClient, GitHubError, type IssueComment, type NewReviewComment, type PullInfo, type ReviewComment } from './github.js';
 import { alreadyPosted, inlineCommentBody, isCommentable, nearestCommentable, toSuggestedChange, FINDING_MARKER } from './inline.js';
 import { clipPatch, summarizePull, type PullSummary } from './summary.js';
@@ -87,6 +88,7 @@ export interface PullReviewOptions {
 export interface PullReviewResult {
     skipped?: string;
     coverage?: ReviewCoverage;
+    progress?: Progress;
     findings: Finding[];
     inline: NewReviewComment[];
     outside: Finding[];
@@ -114,8 +116,13 @@ export function autoReviewSkipReason(config: RepoConfig, pull: Pick<PullInfo, 'd
     return undefined;
 }
 
-function findSummaryComment(comments: IssueComment[]): IssueComment | undefined {
-    return comments.find((c) => c.body?.startsWith(SUMMARY_MARKER));
+async function findSummaryComment(client: GitHubClient, comments: IssueComment[]): Promise<IssueComment | undefined> {
+    const marked = comments.filter(c => c.body?.startsWith(SUMMARY_MARKER));
+    const action = marked.find(c => c.user?.type === 'Bot' && c.user.login === 'github-actions[bot]');
+    if (action || !marked.length) return action;
+    // A contributor copying the summary must not be able to supply a review cursor.
+    const login = await client.viewerLogin().catch(() => undefined);
+    return login ? marked.find(c => c.user?.login === login) : undefined;
 }
 
 /**
@@ -127,7 +134,7 @@ function findSummaryComment(comments: IssueComment[]): IssueComment | undefined 
 export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult> {
     const log = o.log ?? (() => {});
     const root = o.root;
-    const config = loadRepoConfig(root);
+    let config: RepoConfig;
     const short = (sha: string) => sha.slice(0, 7);
 
     let pull: PullInfo | undefined;
@@ -138,15 +145,16 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
     if (o.client && o.pr) {
         pull = await o.client.getPull(o.pr);
         const comments = await o.client.listIssueComments(o.pr);
-        summaryComment = findSummaryComment(comments);
+        summaryComment = await findSummaryComment(o.client, comments);
         state = readState(summaryComment?.body);
         ensurePullCheckout(root, pull, log);
+        config = loadRepoConfig(root);
         if ((o.trigger ?? 'auto') === 'auto') {
             const why = autoReviewSkipReason(config, pull, state);
             if (why) return { skipped: why, findings: [], inline: [], outside: [], repeated: 0, range: '', incremental: false, headSha: pull.head.sha };
         }
         botComments = (await o.client.listReviewComments(o.pr)).filter((c) => FINDING_MARKER.test(c.body ?? ''));
-    }
+    } else config = loadRepoConfig(root);
 
     const headSha = git(root, ['rev-parse', 'HEAD']).trim();
     const baseRef = pull ? pull.base.sha : o.base;
@@ -154,7 +162,15 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
     const fullScope = resolveScope(root, { base: baseRef }) as Extract<ReviewScope, { kind: 'base' }>;
     if (pull) fullScope.ref = pull.base.ref;
 
-    if (pull && state.reviewed === headSha && o.trigger !== 'command' && !o.full) {
+    if (pull && !o.dryRun && pull.head.sha !== headSha) {
+        throw new Error('Check out the pull request head before posting a review.');
+    }
+    if (state.batch && state.batch.base !== baseRef) {
+        state = { paused: state.paused };
+    } else if (state.batch && state.batch.head !== headSha) {
+        delete state.batch;
+    }
+    if (pull && state.reviewed === headSha && (o.trigger !== 'command' || state.batch) && !o.full && !o.summaryOnly) {
         return { skipped: `commit ${short(headSha)} was already reviewed`, findings: [], inline: [], outside: [], repeated: 0, range: '', incremental: false, headSha };
     }
 
@@ -163,12 +179,27 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
     const scope: ReviewScope = incremental ? { kind: 'base', ref: short(state.reviewed!), mergeBase: state.reviewed! } : fullScope;
     const range = incremental ? `${short(state.reviewed!)}..${short(headSha)}` : pull ? `pull request #${pull.number}` : `${o.base}...HEAD`;
 
-    const maxFiles = o.maxFiles ?? config.reviews.maxFiles ?? 25;
-    const target = await prepareReview(root, scope, maxFiles, config.reviews.pathFilters);
-    const fullTarget = incremental ? await prepareReview(root, fullScope, maxFiles, config.reviews.pathFilters) : target;
+    const minSeverity = o.minSeverity ?? config.reviews.severity ?? 'low';
+    const posting = !!pull && !o.dryRun && pull.head.sha === headSha;
+    const candidate = posting && !o.full && !o.summaryOnly && state.batch && state.batch.done < state.batch.total
+        ? state.batch : undefined;
+    const maxFiles = o.maxFiles ?? candidate?.limit ?? config.reviews.maxFiles ?? 25;
+    const prepare = (offset: number) => prepareReview(root, scope, maxFiles, config.reviews.pathFilters, undefined, offset);
+    let target = await prepare(candidate?.done ?? 0);
+    const key = batchKey([1, o.client?.owner, o.client?.repo, o.pr, headSha, baseRef, scope.mergeBase,
+        target.reviewable, config, process.env.OWNKEY_MAX_CONTEXT_CHARS, o.modelLabel, minSeverity, !!o.quick, o.doubleCheck ?? !o.quick, o.maxSteps ?? 6]);
+    const previous = candidate?.key === key && candidate.total === target.reviewable.length && candidate.done < candidate.total
+        ? candidate : undefined;
+    if (candidate && !previous) target = await prepare(0);
+    const batching = posting && !o.summaryOnly && (!!previous || target.reviewable.length > maxFiles);
+    if (batching && git(root, ['diff', '--name-only', 'HEAD', '--']).trim()) {
+        throw new Error('Resumable reviews require a clean checkout of the pull request head.');
+    }
+    const fullTarget = incremental && !batching ? await prepareReview(root, fullScope, maxFiles, config.reviews.pathFilters) : target;
     const prChanges = fullTarget.changes;
-    const inlineChanges = incremental ? collectChanges(root, fullScope, target.selected) : prChanges;
+    const inlineChanges = incremental ? collectChanges(root, fullScope, target.selected, target.deleted) : prChanges;
     const coverage = reviewCoverage(target);
+    if (previous) coverage.overLimit -= previous.done;
 
     const wantSummary = config.reviews.summary && prChanges.files.length > 0;
     log(`Reviewing ${target.selected.length} file${target.selected.length === 1 ? '' : 's'} in ${range}${wantSummary ? ', and summarizing the pull request' : ''}`);
@@ -185,7 +216,6 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
             : analyzeChanges(root, scope, target, o.provider, { quick: o.quick, maxSteps: o.maxSteps, onStep: o.onStep, repoConfig: config, doubleCheck: o.doubleCheck, onRejected: (f, why) => log(`│ dropped after a second look: ${f.filePath}:${f.line} ${f.content.slice(0, 70)}${why ? ` (${why})` : ''}`) });
     const [summary, suggestions] = await Promise.all([summaryJob, reviewJob]);
 
-    const minSeverity = o.minSeverity ?? config.reviews.severity ?? 'low';
     const findings = sortFindings(
         suggestions
             .filter((s) => s.verification !== 'rejected' && meetsSeverity(s.severity, minSeverity))
@@ -246,12 +276,15 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
     }
 
     const verificationIncomplete = (o.doubleCheck ?? !o.quick) && suggestions.some((s) => s.verification === 'unverified');
-    // Resume from the same base until every eligible file fits. A capped full
-    // review may include files older than the previous incremental checkpoint.
-    const reviewed = coverage.overLimit > 0
-        ? (incremental ? state.reviewed : undefined)
-        : (o.summaryOnly || verificationIncomplete ? state.reviewed : headSha);
-    const newState: BotState = { reviewed, ...(state.paused ? { paused: true } : {}) };
+    const batch = batching ? advanceBatch({ key, head: headSha, base: baseRef, limit: maxFiles, total: target.reviewable.length }, target.selected.length,
+        previous, findings, verificationIncomplete) : undefined;
+    const progress = batch ? progressFor(batch, target.selected)
+        : o.summaryOnly && state.batch ? progressFor(state.batch, []) : undefined;
+    if (progress) log(progressText(progress));
+    // Only a complete, verified range advances the incremental checkpoint.
+    const reviewed = coverage.overLimit > 0 || verificationIncomplete
+        ? (incremental ? state.reviewed : undefined) : headSha;
+    const newState: BotState = o.summaryOnly ? state : { reviewed, batch, ...(state.paused ? { paused: true } : {}) };
     const reviewBody = inline.length ? `OwnKey found ${inline.length} issue${inline.length === 1 ? '' : 's'} in ${range}. The summary comment has the overview.` : undefined;
 
     const render = (postedNow: Finding[], outsideNow: Finding[]) =>
@@ -267,6 +300,8 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
             incremental,
             model: o.modelLabel,
             state: newState,
+            progress,
+            previous: o.summaryOnly ? state.batch : previous,
             coverage,
             paused: state.paused,
             note: o.summaryOnly ? 'Summary refreshed. Findings from earlier reviews are in their threads.' : undefined,
@@ -276,6 +311,14 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
     let notPosted: string | undefined;
     if (o.client && o.pr && !o.dryRun) {
         try {
+            if (batching || state.batch) {
+                const latest = await o.client.getPull(o.pr);
+                const current = await findSummaryComment(o.client, await o.client.listIssueComments(o.pr));
+                if (latest.head.sha !== headSha || latest.base.sha !== baseRef || current?.id !== summaryComment?.id ||
+                    current?.body !== summaryComment?.body) {
+                    throw new Error('Pull request or review progress changed during this run. Retry the review.');
+                }
+            }
             if (inline.length) {
                 const kept = await postReview(o.client, o.pr, headSha, reviewBody!, inline, log);
                 if (kept.length < inline.length) {
@@ -297,7 +340,7 @@ export async function reviewPull(o: PullReviewOptions): Promise<PullReviewResult
         }
     }
 
-    return { coverage, findings, inline, outside, repeated, summary: summary ?? undefined, summaryComment: body, reviewBody, range, incremental, headSha, notPosted };
+    return { coverage, progress, findings, inline, outside, repeated, summary: summary ?? undefined, summaryComment: body, reviewBody, range, incremental, headSha, notPosted };
 }
 
 function rangeCommentable(lines: Map<string, Array<[number, number]>>, file: string, start: number, end: number): boolean {
@@ -355,6 +398,8 @@ export interface ConversationOptions {
     /** The GitHub webhook payload (GITHUB_EVENT_PATH) */
     event: any;
     eventName: string;
+    maxFiles?: number;
+    minSeverity?: Severity;
     dryRun?: boolean;
     maxSteps?: number;
     onStep?: (step: AgentStep) => void;
@@ -402,10 +447,10 @@ export async function handleConversation(o: ConversationOptions): Promise<Conver
         case 'resume': {
             const paused = command.kind === 'pause';
             const comments = await o.client.listIssueComments(pr);
-            const existing = findSummaryComment(comments);
+            const existing = await findSummaryComment(o.client, comments);
             const state = { ...readState(existing?.body), paused };
             if (!o.dryRun) {
-                if (existing) await o.client.updateIssueComment(existing.id, existing.body.replace(/<!-- ownkey:state .*? -->/s, writeState(state)));
+                if (existing) await o.client.updateIssueComment(existing.id, existing.body.replace(STATE_RE, '').trimEnd() + '\n' + writeState(state) + '\n');
                 else await o.client.createIssueComment(pr, `${SUMMARY_MARKER}\n## OwnKey review\n\nNo review yet.\n${writeState(state)}\n`);
             }
             const text = paused ? 'Paused. I will not review new pushes on this pull request until you comment `@ownkey resume`.' : 'Resumed. I will review the next push.';
@@ -425,11 +470,16 @@ export async function handleConversation(o: ConversationOptions): Promise<Conver
                 full: command.kind === 'review' && command.full,
                 summaryOnly: command.kind === 'summary',
                 maxSteps: o.maxSteps,
+                maxFiles: o.maxFiles,
+                minSeverity: o.minSeverity,
                 onStep: o.onStep,
                 log,
             });
             const text =
-                command.kind === 'summary'
+                result.notPosted ? 'Could not save review progress. Check GitHub write permissions.'
+                    : result.skipped ? `Skipped: ${result.skipped}.`
+                    : command.kind === 'review' && result.progress ? progressText(result.progress)
+                    : command.kind === 'summary'
                     ? 'Updated the summary and walkthrough.'
                     : result.inline.length || result.outside.length
                       ? `Reviewed ${result.range}: ${result.inline.length + result.outside.length} new finding(s). See the review comments and the summary.`

@@ -116,6 +116,11 @@ export class GitHubClient {
         return `/repos/${this.owner}/${this.repo}`;
     }
 
+    async viewerLogin(): Promise<string | undefined> {
+        if (!this.token) return;
+        return (await this.request<{ login: string }>('GET', '/user')).login;
+    }
+
     getPull(n: number): Promise<PullInfo> {
         return this.request('GET', `${this.base}/pulls/${n}`);
     }

@@ -42,3 +42,10 @@ it('keeps fork PRs eligible for the severity gate in the README workflow', () =>
     expect(review.if).toBeUndefined();
     expect(review.with['fail-on']).toBe('${{ vars.OWNKEY_FAIL_ON }}');
 });
+
+it('forwards the same review limits to @ownkey review as the initial PR run', () => {
+    const reply = steps.find((s: { name: string }) => s.name === 'Answer @ownkey');
+    expect(reply.env.OWNKEY_REPLY_MAX_FILES).toBe(step('review').env.OK_MAX_FILES);
+    expect(reply.env.OWNKEY_REPLY_MAX_STEPS).toBe(step('review').env.OK_MAX_STEPS);
+    expect(reply.env.OWNKEY_REPLY_SEVERITY).toBe(step('review').env.OK_SEVERITY);
+});

@@ -138,7 +138,9 @@ const replySub = new Command('reply')
     .option('--event-name <name>', 'GitHub event name (default: GITHUB_EVENT_NAME)')
     .option('--repo <owner/name>', 'Repository (default: GITHUB_REPOSITORY)')
     .option('--dry-run', 'Print the reply instead of posting it')
-    .option('--max-steps <number>', 'Tool rounds for answering a question', '4')
+    .option('--max-steps <number>', 'Tool rounds for a review or question', process.env.OWNKEY_REPLY_MAX_STEPS || undefined)
+    .option('--max-files <number>', 'Maximum eligible files per review batch', process.env.OWNKEY_REPLY_MAX_FILES || undefined)
+    .option('--severity <level>', 'Minimum severity for review commands', process.env.OWNKEY_REPLY_SEVERITY || undefined)
     .action(async (path: string, options) => {
         try {
             logger.useStderr();
@@ -159,8 +161,10 @@ const replySub = new Command('reply')
                 client: new GitHubClient(repo, token()),
                 event,
                 eventName,
+                maxFiles: options.maxFiles === undefined ? undefined : Number(options.maxFiles),
+                minSeverity: parseSeverity(options.severity),
                 dryRun: options.dryRun,
-                maxSteps: Math.max(0, parseInt(options.maxSteps, 10) || 0),
+                maxSteps: options.maxSteps === undefined ? undefined : Math.max(0, parseInt(options.maxSteps, 10) || 0),
                 onStep: (s) => say(`│ ${s.label}`),
                 log: say,
             });

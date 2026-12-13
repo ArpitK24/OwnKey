@@ -53,6 +53,10 @@ permissions:
   issues: write
   security-events: write
 
+concurrency:
+  group: ownkey-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
 jobs:
   review:
     # Comments on issues (not pull requests) need nothing from OwnKey
@@ -86,6 +90,17 @@ Preview the whole thing locally before you push, with no GitHub access at all:
 ```bash
 ownkey pr review --base origin/main
 ```
+
+### Review a large pull request in batches
+
+Set `max-files: 25` in the Action or `reviews.max_files: 25` in the repository configuration. With 63 eligible files, the first posted review covers 25. Comment `@ownkey review` twice to reach 50 and then 63. The latest summary shows the current batch, the remaining count and short descriptions of earlier confirmed issues. Earlier inline comments stay in their threads. Long lists are shortened to fit GitHub's comment limit.
+
+- The summary comment holds progress. Use a writable token and serialize runs per PR as in the example above. Local previews and dry runs do not save progress.
+- `@ownkey review` continues the current range. `@ownkey full review` restarts from the first batch. `@ownkey resume` only turns automatic reviews back on. A summary refresh does not advance coverage.
+- A new push restarts the unfinished range from the last completed checkpoint. A changed base, model, review policy or eligible file list invalidates partial progress. Incomplete verification retries the same batch.
+- JSON includes `progress.reviewed`, `total`, `remaining`, `confirmed`, `files` and `retry` for batched reviews. Findings, receipts and SARIF describe the current run. Save each run's artifacts for complete detail.
+
+**Required checks** run independently. A `--fail-on` run checks the full range from the beginning every time. Completing a conversation review cannot clear a required check. If the gate exits 3, raise the limit to cover all eligible files and rerun the check.
 
 ### Inspect a Review Receipt
 
