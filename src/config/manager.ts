@@ -151,6 +151,7 @@ export class ConfigManager {
             await store.remember(config.pendingReset ?? []);
             change(config);
             delete config.pendingReset;
+            delete config.pendingResetScope;
             await this.save(config);
         });
     }
@@ -214,6 +215,7 @@ export class ConfigManager {
             // Transfer the cleanup inventory before cancelling permission to resume.
             await store.remember(current.pendingReset ?? []);
             delete config.pendingReset;
+            delete config.pendingResetScope;
             config.providers[provider] = {
                 ...current.providers[provider],
                 ...(model ? { model } : {}),
@@ -323,13 +325,23 @@ export class ConfigManager {
             try {
                 current = await this.load();
             } catch (error) {
-                // Recovery requires explicit reset. Never infer permission to resume or ignore I/O failures.
-                if (resume || !(error instanceof ConfigError) || !(error.details instanceof SyntaxError)) throw error;
-                logger.warn('Replacing malformed settings. Only known credentials can be cleared.');
+                // Only explicit reset may replace unreadable settings. Other I/O errors remain fatal.
+                if (resume || !(error instanceof ConfigError)) throw error;
+                const cause = error.details;
+                const denied = cause?.code === 'EACCES' || cause?.code === 'EPERM';
+                if (!denied && !(cause instanceof SyntaxError)) throw error;
+                logger.warn('Replacing unreadable or malformed settings. Keys identified only by those settings may remain.');
                 current = DEFAULT_CONFIG;
             }
             if (resume && (!current.pendingReset || current.activeProvider || current.databaseUrl || current.keyVersions)) {
                 throw new ConfigError('No pending reset for these settings. Cleanup stopped.');
+            }
+            const reset = store.prepareReset();
+            if (resume && !current.pendingResetScope) {
+                throw new ConfigError('Older reset has no recorded scope. Review current settings and confirm a fresh reset with ownkey config --reset.');
+            }
+            if (resume && current.pendingResetScope !== reset.scope) {
+                throw new ConfigError('Reset path changed. Resume from the original path or confirm a fresh reset with ownkey config --reset.');
             }
             if (!resume) {
                 // Include slots created before this home had an account index.
@@ -337,13 +349,14 @@ export class ConfigManager {
                     (provider === 'openai' && current.providers.openai?.endpointScopedKey));
                 const slots = previous.map(provider => credentialSlot(current, provider));
                 await this.save({ ...structuredClone(DEFAULT_CONFIG), ignoreLegacyKeys: true,
+                    pendingResetScope: reset.scope,
                     pendingReset: [...new Set([...(current.pendingReset ?? []), ...slots])] });
             }
             try {
                 const pending = await this.load();
                 // Keep only slot identifiers independently of the revocable resume marker.
                 await store.remember(pending.pendingReset ?? []);
-                const checked = await store.clear();
+                const checked = await reset.clear();
                 if (checked) {
                     await this.save({ ...structuredClone(DEFAULT_CONFIG), ignoreLegacyKeys: true });
                     logger.warn('Older untracked accounts may remain. Check the OS keychain for obsolete ownkey-cli entries.');
