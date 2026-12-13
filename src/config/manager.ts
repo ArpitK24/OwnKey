@@ -48,7 +48,14 @@ function serialize(config: Config): string {
         const scoped = { ...openai, scopedEndpoint: openAIEndpoint(openai?.endpoint), endpoint: SCOPED_ENDPOINT };
         stored.providers.openai = scoped;
     }
-    return JSON.stringify(stored, null, 2);
+    // Legacy readers treat any truthy pendingReset as permission to delete.
+    // Keep the scope and slots together under a name those readers ignore.
+    const { pendingReset: slots, pendingResetScope: scope, ...settings } = stored;
+    if (!slots) return JSON.stringify(settings, null, 2);
+    if (!scope || !/^[a-f0-9]{64}$/.test(scope) || !validCredentialSlots(slots)) {
+        throw new ConfigError('Cannot persist an unscoped or invalid reset.');
+    }
+    return JSON.stringify({ ...settings, scopedReset: { version: 2, scope, slots } }, null, 2);
 }
 
 export class ConfigManager {
@@ -90,6 +97,19 @@ export class ConfigManager {
                 (loaded.keyVersions && Object.values(loaded.keyVersions).some(v => typeof v !== 'string')) ||
                 (loaded.providers?.openai?.endpoint != null && typeof loaded.providers.openai.endpoint !== 'string')) {
                 throw new SyntaxError('Invalid credential settings');
+            }
+
+            // Normalize the wire format once. Never combine two reset authorizations.
+            if (loaded.scopedReset !== undefined) {
+                const record = loaded.scopedReset;
+                if (loaded.pendingReset !== undefined || loaded.pendingResetScope !== undefined ||
+                    record?.version !== 2 || typeof record.scope !== 'string' ||
+                    !/^[a-f0-9]{64}$/.test(record.scope) || !validCredentialSlots(record.slots)) {
+                    throw new SyntaxError('Invalid scoped reset record');
+                }
+                loaded.pendingReset = record.slots;
+                loaded.pendingResetScope = record.scope;
+                delete loaded.scopedReset;
             }
 
             if (loaded.versionedProvider) {

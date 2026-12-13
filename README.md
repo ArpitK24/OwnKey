@@ -374,6 +374,8 @@ When switching OpenAI-compatible endpoints, pass `--api-key` with the key for th
 
 A confirmed reset can replace malformed settings or a permission-denied `config.json` if the settings directory allows replacement. OwnKey saves defaults before deleting any credentials. Keys known only to the unreadable file may remain in the OS keychain.
 
+Use the updated CLI to finish a reset before rolling back. New reset records store the authorized paths’ fingerprint and account identifiers together. Older CLIs report no pending reset when asked to resume one of these records. A fresh reset in an older CLI can still clear credentials, so upgrade every client sharing the settings directory first.
+
 Resume through the same home path used to confirm the reset. OwnKey checks a fingerprint of the authorized keychain account prefixes before cleanup. If you changed paths, switch back to the original path. If that is impossible or an older reset has no fingerprint, review the current settings before confirming a fresh `ownkey config --reset`. A fresh reset clears the current setup. If cleanup fails, resolve the error and run `ownkey config --resume-reset`. Saving provider or database settings cancels the pending cleanup, protecting the new setup. When the OS keychain is unavailable or `OWNKEY_NO_KEYCHAIN=1` is set, reset clears file-backed credentials only. Resume with keychain access before configuring a new provider. If you reconfigure first, a later confirmed reset can still clean up the recorded accounts and will also clear your new setup.
 
 OwnKey uses the physical settings directory to identify the home, including when accessed through a symlink. For keys saved through a symlink by older releases, use the original path to rotate or reset them. A local index in `~/.ownkey/native-accounts.json` records native account identifiers only. Reset targets individual accounts, including older provider names scoped to this home. Older versioned accounts missing from both settings and the index cannot be verified automatically. Check the OS keychain for obsolete `ownkey-cli` entries. Shared legacy entries are preserved and ignored after reset. Remove obsolete shared entries through the OS keychain after checking other installations.
@@ -516,10 +518,10 @@ File-backed credential updates use a temporary file and an exclusive lock. The n
 
 **Recovering a stale credential lock after an upgrade**
 
-An older release can leave an empty `~/.ownkey/keys.enc.lock` directory or one containing an empty owner directory named `<host-hash>-<pid>-<nonce>`. An unfamiliar marker alone does not prove that the writer has stopped.
+An older release can leave an empty `~/.ownkey/keys.enc.lock` directory or one containing an empty owner directory named `<host-hash>-<pid>-<nonce>`. If OwnKey cannot determine the host identity, the owner directory can instead be named `undefined-<pid>-<nonce>`. Both formats require the same checks. An unfamiliar marker alone does not prove that the writer has stopped.
 
 1. Stop and verify all OwnKey writers sharing this settings directory, including other hosts, containers and CI jobs. Keep them stopped during recovery. If you cannot verify this, leave the lock in place.
-2. Inspect the lock directory, including hidden entries. If it contains a single empty owner directory in the format above, remove only that empty directory. Stop if you find unexpected entries, links or files.
+2. Inspect the lock directory, including hidden entries. If it contains a single empty owner directory in either format above, remove only that empty directory. Stop if you find unexpected entries, links or files.
 3. Remove the now-empty `keys.enc.lock` directory and retry the command. Use empty-directory removal only. Never recursively delete the lock or the settings directory.
 
 OwnKey has no telemetry and no OwnKey-operated servers. The only network traffic is to the model provider you configured and, if you enabled it, your own database. With Ollama, analysis is fully local.
