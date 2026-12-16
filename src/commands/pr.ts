@@ -8,7 +8,7 @@ import { AIProviderFactory } from '../ai/factory.js';
 import { configManager } from '../config/manager.js';
 import { parseSeverity } from '../utils/severity.js';
 import { gitRoot } from '../core/review/git.js';
-import { toSarif, reviewGateFailure } from '../core/review/report.js';
+import { toSarif } from '../core/review/report.js';
 import { GitHubClient } from '../core/pr/github.js';
 import { handleConversation, reviewPull } from '../core/pr/bot.js';
 
@@ -82,7 +82,8 @@ const reviewSub = new Command('review')
                 dryRun: options.dryRun || local,
                 trigger: options.force ? 'command' : 'auto',
                 // A posting checkpoint cannot prove that a severity gate passed.
-                full: options.full || Boolean(failOn),
+                full: options.full,
+                failOn,
                 summaryOnly: options.summaryOnly,
                 quick: options.quick,
                 doubleCheck: options.quick ? false : options.doubleCheck,
@@ -97,6 +98,7 @@ const reviewSub = new Command('review')
             if (options.sarifOutput) writeFileSync(options.sarifOutput, JSON.stringify(toSarif(result.findings, packageVersion(), result.coverage), null, 2) + '\n', 'utf-8');
 
             if (result.skipped) {
+                if (failOn) throw new Error('Required review was skipped: ' + result.skipped);
                 say(`Skipped: ${result.skipped}.`);
                 return;
             }
@@ -120,7 +122,7 @@ const reviewSub = new Command('review')
                     // The job summary is a nicety
                 }
             }
-            const failure = reviewGateFailure(result.findings, failOn, result.coverage);
+            const failure = result.gateFailure;
             if (failure) {
                 say(chalk.red(failure.message));
                 process.exitCode = failure.code;

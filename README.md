@@ -55,7 +55,7 @@ permissions:
 
 concurrency:
   group: ownkey-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   review:
@@ -93,8 +93,10 @@ ownkey pr review --base origin/main
 
 ### Review a large pull request in batches
 
-Set `max-files: 25` in the Action or `reviews.max_files: 25` in the repository configuration. With 63 eligible files, the first posted review covers 25. Comment `@ownkey review` twice to reach 50 and then 63. The latest summary shows the current batch, the remaining count and short descriptions of earlier confirmed issues. Earlier inline comments stay in their threads. Long lists are shortened to fit GitHub's comment limit.
+Set `max-files: 25` in the Action or `reviews.max_files: 25` in the repository configuration. With 63 eligible files, the first posted review covers 25. A user with repository write access can comment `@ownkey review` twice to reach 50 and then 63. Wait for each update before continuing if your GitHub installation lacks `queue: max`. The latest summary shows the current batch, the remaining count and short descriptions of earlier confirmed issues. Earlier inline comments stay in their threads. Long lists are shortened to fit GitHub's comment limit.
 
+- Required PR checks (`fail-on`) use the base commit's review and ignore rules, run even when automatic reviews are paused, and check all confirmed findings regardless of reporting severity. They publish a separate summary and never advance conversation progress. Increase the file limit to cover the whole PR for a required check.
+- Except for help, comment commands require repository write access. OwnKey checks the comment author's permission before acting.
 - The summary comment holds progress. Use a writable token and serialize runs per PR as in the example above. Local previews and dry runs do not save progress.
 - `@ownkey review` continues the current range. `@ownkey full review` restarts from the first batch. `@ownkey resume` only turns automatic reviews back on. A summary refresh does not advance coverage.
 - A new push restarts the unfinished range from the last completed checkpoint. A changed base, model, review policy or eligible file list invalidates partial progress. Incomplete verification retries the same batch.

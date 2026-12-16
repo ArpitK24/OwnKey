@@ -72,6 +72,8 @@ export interface SummaryCommentInput {
     incremental: boolean;
     model: string;
     state: BotState;
+    gateMessage?: string;
+    marker?: string;
     coverage: ReviewCoverage;
     paused?: boolean;
     note?: string;
@@ -81,7 +83,8 @@ export interface SummaryCommentInput {
 
 /** The single summary comment the bot keeps up to date on a pull request. */
 export function renderSummaryComment(input: SummaryCommentInput): string {
-    const out: string[] = [SUMMARY_MARKER, '## OwnKey review', ''];
+    const out: string[] = [input.marker ?? SUMMARY_MARKER, input.marker ? '## OwnKey required check' : '## OwnKey review', ''];
+    if (input.gateMessage) out.push(input.gateMessage, '');
     if (input.paused) {
         out.push('Automatic reviews are paused on this pull request. Comment `@ownkey resume` to turn them back on, or `@ownkey review` for a one-off review.', '');
     }
@@ -109,7 +112,7 @@ export function renderSummaryComment(input: SummaryCommentInput): string {
     if (input.note) out.push(input.note, '');
     else if (input.coverage.changed && !input.coverage.selected) out.push('No changed files were selected for review.', '');
     else if (!input.posted.length && !input.outside.length) {
-        const result = input.unverified.length || input.coverage.selected < input.coverage.changed ? 'No new confirmed findings in selected files' : 'No new issues';
+        const result = input.gateMessage ? 'No new findings at the reporting severity' : input.unverified.length || input.coverage.selected < input.coverage.changed ? 'No new confirmed findings in selected files' : 'No new issues';
         out.push(`${result} in ${scope}.${input.repeated ? ` ${plural(input.repeated, 'earlier finding')} still ${input.repeated === 1 ? 'stands' : 'stand'} in ${input.repeated === 1 ? 'its thread' : 'their threads'}.` : ''}`, '');
     } else {
         const all = [...input.posted, ...input.outside];

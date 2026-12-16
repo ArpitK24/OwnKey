@@ -26,14 +26,15 @@ export interface ReviewTarget {
 /** Work out which changed files to review, honouring .gitignore/.ownkeyignore, size and binary rules. */
 export async function prepareReview(root: string, scope: ReviewScope, maxFiles = 25, pathFilters: string[] = [],
     onSkip?: (file: string, reason: string) => void,
-    offset = 0
+    offset = 0,
+    ignoreRules?: string[]
 ): Promise<ReviewTarget> {
     if (!Number.isSafeInteger(maxFiles) || maxFiles < 1) throw new Error('--max-files must be a positive integer');
     const head = reviewHead(root);
     // Stable sort preserves Git order within each group, including before snapshot capture.
     const paths = changedPaths(root, scope).sort((a, b) => Number(a.deleted) - Number(b.deleted));
     const scanner = new FileScanner(root);
-    const scanned = await scanner.scan();
+    const scanned = await scanner.scan(ignoreRules);
     const metadata = new Map(scanned.files
         .map((f) => [f.relativePath.replace(/\\/g, '/'), f] as const)
         .filter(([file]) => passesPathFilters(file, pathFilters)));

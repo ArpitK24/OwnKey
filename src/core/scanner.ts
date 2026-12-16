@@ -28,7 +28,11 @@ export class FileScanner {
         this.ig.add(DEFAULT_EXCLUDES);
     }
 
-    async initialize(): Promise<void> {
+    async initialize(ignoreRules?: string[]): Promise<void> {
+        if (ignoreRules !== undefined) {
+            for (const rules of ignoreRules) this.ig.add(rules);
+            return;
+        }
         // Load .gitignore
         const gitignorePath = join(this.rootPath, '.gitignore');
         if (existsSync(gitignorePath)) {
@@ -51,9 +55,9 @@ export class FileScanner {
         return !this.ig.ignores(file) && !BINARY_EXTENSIONS.includes(extname(file).toLowerCase());
     }
 
-    async scan(): Promise<ScanResult> {
+    async scan(ignoreRules?: string[]): Promise<ScanResult> {
         this.exclusions.clear();
-        await this.initialize();
+        await this.initialize(ignoreRules);
 
         const files: FileMetadata[] = [];
         let totalSize = 0;

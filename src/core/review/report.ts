@@ -8,13 +8,13 @@ export interface Finding extends ReviewedSuggestion {
     line: number;
 }
 
-export function tripsSeverityGate(findings: Finding[], threshold: Severity | undefined): boolean {
+export function tripsSeverityGate(findings: ReviewedSuggestion[], threshold: Severity | undefined): boolean {
     return threshold !== undefined && findings.some((finding) =>
         finding.verification === 'confirmed' && meetsSeverity(finding.severity, threshold)
     );
 }
 
-export function reviewGateFailure(findings: Finding[], threshold?: Severity, coverage?: ReviewCoverage) {
+export function reviewGateFailure(findings: ReviewedSuggestion[], threshold?: Severity, coverage?: ReviewCoverage) {
     if (!threshold) return;
     if (tripsSeverityGate(findings, threshold)) {
         return { code: 1, message: `Failing: found confirmed issues at or above "${threshold}".` };

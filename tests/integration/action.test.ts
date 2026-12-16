@@ -37,6 +37,7 @@ it.each([
 it('keeps fork PRs eligible for the severity gate in the README workflow', () => {
     const example = readFileSync('README.md', 'utf8').split('# .github/workflows/ownkey.yml')[1].split('```')[0];
     const job = parse(example).jobs.review;
+    expect(parse(example).concurrency.queue).toBe("max");
     expect(job.if).toBe("github.event_name != 'issue_comment' || github.event.issue.pull_request");
     const review = job.steps.find((s: { uses: string }) => s.uses.startsWith('ArpitK24/OwnKey@'));
     expect(review.if).toBeUndefined();

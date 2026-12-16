@@ -112,6 +112,12 @@ export class GitHubClient {
         return out;
     }
 
+    async canWrite(login: string): Promise<boolean> {
+        const path = this.base + '/collaborators/' + encodeURIComponent(login) + '/permission';
+        const { permission } = await this.request<{ permission: string }>('GET', path);
+        return ['admin', 'maintain', 'write'].includes(permission);
+    }
+
     private get base(): string {
         return `/repos/${this.owner}/${this.repo}`;
     }

@@ -14,6 +14,8 @@ export interface Batch {
     limit: number;
     confirmed: number;
     notes: string[];
+    /** Deduplicate confirmations until this window commits, even if notes were clipped. */
+    pending?: string[];
 }
 
 export interface Progress {
@@ -26,6 +28,8 @@ export interface Progress {
 }
 
 const MAX_HISTORY = 6000;
+// Keep the base64-encoded checkpoint and rendered notes below GitHub's comment limit.
+const MAX_PENDING = 800;
 
 export function batchKey(inputs: unknown[]): string {
     return createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
@@ -37,6 +41,8 @@ export function validBatch(b: Batch | undefined): b is Batch {
         typeof b.key === 'string' && /^[0-9a-f]{64}$/.test(b.key) &&
         [b.done, b.total, b.limit, b.confirmed].every(n => Number.isSafeInteger(n) && n >= 0) &&
         b.limit > 0 && b.total > 0 && b.done <= b.total &&
+        (b.pending === undefined || (b.retry && Array.isArray(b.pending) && b.pending.length <= MAX_PENDING && b.pending.length <= b.confirmed &&
+            b.pending.every(id => typeof id === 'string' && /^[a-f0-9]{24}$/.test(id)))) &&
         Array.isArray(b.notes) && b.notes.every(n => typeof n === 'string') &&
         b.notes.length <= b.confirmed && Buffer.byteLength(JSON.stringify(b.notes)) <= MAX_HISTORY;
 }
@@ -44,16 +50,23 @@ export function validBatch(b: Batch | undefined): b is Batch {
 export function advanceBatch(identity: Pick<Batch, 'key' | 'head' | 'base' | 'limit' | 'total'>, selected: number,
     previous: Batch | undefined, findings: Finding[], retry: boolean): Batch {
     const notes = [...(previous?.notes ?? [])];
-    const confirmed = retry ? [] : findings.filter(f => f.verification === 'confirmed');
-    for (const f of confirmed) {
+    const pending = new Set(previous?.pending);
+    let confirmed = previous?.confirmed ?? 0;
+    for (const f of findings) {
+        if (f.verification !== 'confirmed') continue;
+        const id = batchKey([f.filePath, f.type, f.line, f.content]).slice(0, 24);
+        if (pending.has(id)) continue;
+        pending.add(id);
+        confirmed++;
         const location = receiptReason(f.filePath) ?? 'File';
         const title = receiptReason(f.content)?.slice(0, 180) ?? 'Confirmed finding';
         const note = `${f.severity} · ${location}:${f.line} · ${title}`;
-        if (Buffer.byteLength(JSON.stringify([...notes, note])) > MAX_HISTORY) break;
+        if (Buffer.byteLength(JSON.stringify([...notes, note])) > MAX_HISTORY) continue;
         notes.push(note);
     }
+    if (retry && pending.size > MAX_PENDING) throw new Error('Too many pending findings to save safely. Reduce --max-files.');
     return { ...identity, retry, done: (previous?.done ?? 0) + (retry ? 0 : selected),
-        confirmed: (previous?.confirmed ?? 0) + confirmed.length, notes };
+        confirmed, notes, ...(retry ? { pending: [...pending] } : {}) };
 }
 
 export function progressFor(b: Batch, files: string[]): Progress {
@@ -61,7 +74,7 @@ export function progressFor(b: Batch, files: string[]): Progress {
 }
 
 export function progressText(p: Progress): string {
-    const status = `${p.reviewed} of ${p.total} eligible files reviewed · ${p.remaining} remaining · ${p.confirmed} confirmed findings across completed batches.`;
+    const status = `${p.reviewed} of ${p.total} eligible files reviewed · ${p.remaining} remaining · ${p.confirmed} confirmed findings so far.`;
     if (p.retry) return status + ' Verification incomplete. Use `@ownkey review` to retry this batch.';
     return status + (p.remaining ? ' Use `@ownkey review` for the next batch.' : ' Review complete.');
 }
