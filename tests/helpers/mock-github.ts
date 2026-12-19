@@ -28,6 +28,9 @@ export async function startMockGitHub(pull: { number: number; title: string; bod
             };
             const page = Number(/[?&]page=(\d+)/.exec(req.url ?? '')?.[1] ?? 1);
             const list = (items: any[]) => send(200, page > 1 ? [] : items);
+            if (req.method === 'GET' && url.startsWith('/repos/o/r/collaborators/')) {
+                return send(200, { permission: ['/repos/o/r/collaborators/arpit/permission', '/repos/o/r/collaborators/maintainer/permission'].includes(url) ? 'write' : 'read' });
+            }
             const n = state.pull.number;
             let m: RegExpExecArray | null;
             if (req.method === 'GET' && url === `/repos/o/r/pulls/${n}`) return send(200, state.pull);

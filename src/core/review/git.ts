@@ -1,3 +1,4 @@
+import { readRepoConfig } from '../../config/repo-config.js';
 import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
 import { readFileSync } from 'fs';
@@ -21,6 +22,30 @@ export interface ChangeSet {
 
 function git(cwd: string, args: string[]): string {
     return execFileSync('git', args, { cwd, encoding: 'utf-8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+/** Read policy from the base tree even if Actions already checked out a merge or PR head. */
+function policyReader(root: string, ref: string) {
+    const commit = git(root, ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}']).trim();
+    return (name: string) => {
+        const entry = git(root, ['ls-tree', commit, '--', name]);
+        if (!entry) return undefined;
+        if (!entry.startsWith('100')) throw new Error('Expected a regular policy file at ' + name);
+        return git(root, ['show', commit + ':' + name]);
+    };
+}
+
+export function revisionIgnores(root: string, ref: string): string[] {
+    const read = policyReader(root, ref);
+    return ['.gitignore', '.ownkeyignore'].map(name => read(name) ?? '');
+}
+
+export function basePolicy(root: string, ref: string) {
+    const read = policyReader(root, ref);
+    return {
+        config: readRepoConfig(read),
+        ignoreRules: ['.gitignore', '.ownkeyignore'].map(name => read(name) ?? ''),
+    };
 }
 
 export function gitRoot(cwd: string): string {

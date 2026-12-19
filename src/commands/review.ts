@@ -12,7 +12,7 @@ import { AIProviderFactory } from '../ai/factory.js';
 import { configManager } from '../config/manager.js';
 import { meetsSeverity, parseSeverity } from '../utils/severity.js';
 import { persistSuggestions } from '../core/persist.js';
-import { describeScope, gitRoot, resolveScope } from '../core/review/git.js';
+import { basePolicy, describeScope, gitRoot, resolveScope } from '../core/review/git.js';
 import { analyzeChanges, prepareReview, reviewCoverage, type ReviewCoverage } from '../core/review/run.js';
 import { loadRepoConfig } from '../config/repo-config.js';
 import { Finding, anchorLine, sortFindings, toMarkdown, toSarif, reviewGateFailure, coverageMessage } from '../core/review/report.js';
@@ -57,12 +57,13 @@ export const reviewCommand = new Command('review')
             }
 
             const root = gitRoot(resolve(path));
-            const repoConfig = loadRepoConfig(root);
+            const policy = failOn && options.base ? basePolicy(root, options.base) : undefined;
+            const repoConfig = policy?.config ?? loadRepoConfig(root);
             const minSeverity = parseSeverity(options.severity) ?? repoConfig.reviews.severity;
             const scope = resolveScope(root, { staged: options.staged, base: options.base });
             const scopeLabel = describeScope(scope);
             const maxFiles = options.maxFiles === undefined ? repoConfig.reviews.maxFiles ?? 25 : Number(options.maxFiles);
-            const target = await prepareReview(root, scope, maxFiles, repoConfig.reviews.pathFilters);
+            const target = await prepareReview(root, scope, maxFiles, repoConfig.reviews.pathFilters, undefined, 0, policy?.ignoreRules);
             const { changes, selected } = target;
             const coverage = reviewCoverage(target);
 
@@ -134,7 +135,7 @@ export const reviewCommand = new Command('review')
             await emit(findings, format, options.output, scopeLabel, modelLabel, coverage);
             await writeExtras(findings, options, scopeLabel, modelLabel, coverage);
 
-            const failure = reviewGateFailure(findings, failOn, coverage);
+            const failure = reviewGateFailure(analyzed, failOn, coverage);
             if (failure) {
                 say(chalk.red(failure.message));
                 process.exitCode = failure.code;

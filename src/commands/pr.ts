@@ -8,7 +8,7 @@ import { AIProviderFactory } from '../ai/factory.js';
 import { configManager } from '../config/manager.js';
 import { parseSeverity } from '../utils/severity.js';
 import { gitRoot } from '../core/review/git.js';
-import { toSarif, reviewGateFailure } from '../core/review/report.js';
+import { toSarif } from '../core/review/report.js';
 import { GitHubClient } from '../core/pr/github.js';
 import { handleConversation, reviewPull } from '../core/pr/bot.js';
 
@@ -82,7 +82,8 @@ const reviewSub = new Command('review')
                 dryRun: options.dryRun || local,
                 trigger: options.force ? 'command' : 'auto',
                 // A posting checkpoint cannot prove that a severity gate passed.
-                full: options.full || Boolean(failOn),
+                full: options.full,
+                failOn,
                 summaryOnly: options.summaryOnly,
                 quick: options.quick,
                 doubleCheck: options.quick ? false : options.doubleCheck,
@@ -97,6 +98,7 @@ const reviewSub = new Command('review')
             if (options.sarifOutput) writeFileSync(options.sarifOutput, JSON.stringify(toSarif(result.findings, packageVersion(), result.coverage), null, 2) + '\n', 'utf-8');
 
             if (result.skipped) {
+                if (failOn) throw new Error('Required review was skipped: ' + result.skipped);
                 say(`Skipped: ${result.skipped}.`);
                 return;
             }
@@ -120,7 +122,7 @@ const reviewSub = new Command('review')
                     // The job summary is a nicety
                 }
             }
-            const failure = reviewGateFailure(result.findings, failOn, result.coverage);
+            const failure = result.gateFailure;
             if (failure) {
                 say(chalk.red(failure.message));
                 process.exitCode = failure.code;
@@ -138,7 +140,9 @@ const replySub = new Command('reply')
     .option('--event-name <name>', 'GitHub event name (default: GITHUB_EVENT_NAME)')
     .option('--repo <owner/name>', 'Repository (default: GITHUB_REPOSITORY)')
     .option('--dry-run', 'Print the reply instead of posting it')
-    .option('--max-steps <number>', 'Tool rounds for answering a question', '4')
+    .option('--max-steps <number>', 'Tool rounds for a review or question', process.env.OWNKEY_REPLY_MAX_STEPS || undefined)
+    .option('--max-files <number>', 'Maximum eligible files per review batch', process.env.OWNKEY_REPLY_MAX_FILES || undefined)
+    .option('--severity <level>', 'Minimum severity for review commands', process.env.OWNKEY_REPLY_SEVERITY || undefined)
     .action(async (path: string, options) => {
         try {
             logger.useStderr();
@@ -159,8 +163,10 @@ const replySub = new Command('reply')
                 client: new GitHubClient(repo, token()),
                 event,
                 eventName,
+                maxFiles: options.maxFiles === undefined ? undefined : Number(options.maxFiles),
+                minSeverity: parseSeverity(options.severity),
                 dryRun: options.dryRun,
-                maxSteps: Math.max(0, parseInt(options.maxSteps, 10) || 0),
+                maxSteps: options.maxSteps === undefined ? undefined : Math.max(0, parseInt(options.maxSteps, 10) || 0),
                 onStep: (s) => say(`│ ${s.label}`),
                 log: say,
             });

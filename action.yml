@@ -166,6 +166,9 @@ runs:
       env:
         OWNKEY_NO_KEYCHAIN: '1'
         GITHUB_TOKEN: ${{ github.token }}
+        OWNKEY_REPLY_SEVERITY: ${{ inputs.severity }}
+        OWNKEY_REPLY_MAX_FILES: ${{ inputs.max-files }}
+        OWNKEY_REPLY_MAX_STEPS: ${{ inputs.max-steps }}
       run: ownkey pr reply
 
     - name: Upload to code scanning

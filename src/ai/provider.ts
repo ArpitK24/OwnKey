@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { CodeContext, Suggestion, AnalyzeOptions, AIProviderInterface } from '../types/index.js';
 
 /** One turn of a multi-turn conversation with the model. */
@@ -19,6 +20,11 @@ export abstract class AIProvider implements AIProviderInterface {
         this.apiKey = apiKey;
         this.model = model || this.getDefaultModel();
         this.endpoint = endpoint;
+    }
+
+    /** Bind review progress to the backend without publishing an endpoint or credentials. */
+    endpointFingerprint(): string {
+        return createHash('sha256').update(this.endpoint ?? '').digest('hex');
     }
 
     /** The model this provider will call */
