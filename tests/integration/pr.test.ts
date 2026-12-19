@@ -116,7 +116,7 @@ describe('ownkey pr', () => {
         expect(summary).toContain(url);
         expect(summary).toContain('checked');
         expect(model.state.prompts.slice(start).filter(p => p.includes('double-checking another reviewer'))).toHaveLength(1);
-        expect(summary.startsWith('<!-- ownkey-review -->')).toBe(true);
+        expect(summary.startsWith('<!-- ownkey-review-v2 -->')).toBe(true);
         expect(summary).toContain('**Estimated review effort:** 2/5 (about 8 min)');
         expect(summary).toContain('### Worth a close look');
         expect(summary).toContain('```mermaid');
@@ -389,6 +389,22 @@ describe('ownkey pr', () => {
             }
         } finally {
             gh.state.pull.base.sha = previousBase;
+        }
+    });
+
+    it('exits 2 on both gated CLI paths before sending a checkout-private change', async () => {
+        const ignore = join(repo, '.ownkeyignore');
+        writeFileSync(ignore, 'src/orders.js\n');
+        const count = model.state.prompts.length;
+        try {
+            for (const args of [['pr', 'review', '--pr', '7', '--repo', 'o/r'], ['review', '--base', 'main']]) {
+                const result = await ownkey([...args, '--fail-on', 'high'], { home, cwd: repo, env });
+                expect(result.code, result.out).toBe(2);
+                expect(result.out).toContain('Incomplete required review');
+                expect(model.state.prompts).toHaveLength(count);
+            }
+        } finally {
+            unlinkSync(ignore);
         }
     });
 

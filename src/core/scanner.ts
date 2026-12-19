@@ -1,10 +1,21 @@
 import ignore, { Ignore } from 'ignore';
 import { readFile, stat, readdir } from 'fs/promises';
 import { join, relative, extname } from 'path';
-import { existsSync } from 'fs';
+import { existsSync, lstatSync, readFileSync } from 'fs';
 import { FileMetadata, FileContent, ScanResult } from '../types/index.js';
 import { logger } from '../utils/logger.js';
 import { DEFAULT_EXCLUDES, BINARY_EXTENSIONS, MAX_FILE_SIZE_BYTES } from '../config/defaults.js';
+
+/** Snapshot before a PR checkout can replace the caller's local privacy rules. */
+export function checkoutIgnores(root: string): string[] {
+    return ['.gitignore', '.ownkeyignore'].map(name => {
+        const path = join(root, name);
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+        if (!stat) return '';
+        if (!stat.isFile()) throw new Error('Expected a regular ignore file at ' + name);
+        return readFileSync(path, 'utf-8');
+    });
+}
 
 export class FileScanner {
     private ig: Ignore;
@@ -55,14 +66,14 @@ export class FileScanner {
         return !this.ig.ignores(file) && !BINARY_EXTENSIONS.includes(extname(file).toLowerCase());
     }
 
-    async scan(ignoreRules?: string[]): Promise<ScanResult> {
+    async scan(ignoreRules?: string[], privatePath?: (file: string) => boolean): Promise<ScanResult> {
         this.exclusions.clear();
         await this.initialize(ignoreRules);
 
         const files: FileMetadata[] = [];
         let totalSize = 0;
 
-        await this.scanDirectory(this.rootPath, files);
+        await this.scanDirectory(this.rootPath, files, privatePath);
 
         for (const file of files) {
             totalSize += file.size;
@@ -82,7 +93,7 @@ export class FileScanner {
         };
     }
 
-    private async scanDirectory(dirPath: string, files: FileMetadata[]): Promise<void> {
+    private async scanDirectory(dirPath: string, files: FileMetadata[], privatePath?: (file: string) => boolean): Promise<void> {
         let entries;
         try {
             entries = await readdir(dirPath, { withFileTypes: true });
@@ -96,13 +107,13 @@ export class FileScanner {
             const relativePath = relative(this.rootPath, fullPath);
 
             // Check if ignored
-            if (this.ig.ignores(relativePath)) {
+            if (this.ig.ignores(relativePath) || privatePath?.(relativePath.replace(/\\/g, '/'))) {
                 logger.debug(`Ignored: ${relativePath}`);
                 continue;
             }
 
             if (entry.isDirectory()) {
-                await this.scanDirectory(fullPath, files);
+                await this.scanDirectory(fullPath, files, privatePath);
             } else if (entry.isFile()) {
                 await this.processFile(fullPath, relativePath, files);
             }

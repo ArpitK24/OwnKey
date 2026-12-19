@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { alreadyPosted, findingMarker, inlineCommentBody, isCommentable, nearestCommentable, toSuggestedChange } from '../../src/core/pr/inline';
 import { clipPatch, normalizeSummary } from '../../src/core/pr/summary';
-import { readState, writeState, renderSummaryComment, SUMMARY_MARKER } from '../../src/core/pr/comment';
+import { commandSeen, recordCommand, readState, writeState, renderSummaryComment, SUMMARY_MARKER } from '../../src/core/pr/comment';
 import { autoReviewSkipReason, parseBotCommand } from '../../src/core/pr/bot';
 import { loadRepoConfig, normalizeRepoConfig, passesPathFilters, reviewGuidance, DEFAULT_REPO_CONFIG } from '../../src/config/repo-config';
 import type { Finding } from '../../src/core/review/report';
@@ -106,6 +106,17 @@ describe('pull request summary', () => {
 });
 
 describe('bot state and summary comment', () => {
+    it('bounds replay history independently for issue and inline commands', () => {
+        let state = readState(undefined);
+        for (let id = 2; id <= 260; id += 2) state = recordCommand(state, { source: 'issue', id });
+        const saved = readState(writeState(state));
+        expect(saved.commands?.issue).toHaveLength(128);
+        expect(commandSeen(saved, { source: 'issue', id: 2 })).toBe(true);
+        expect(commandSeen(saved, { source: 'issue', id: 260 })).toBe(true);
+        expect(commandSeen(saved, { source: 'issue', id: 259 })).toBe(false);
+        expect(commandSeen(saved, { source: 'review', id: 260 })).toBe(false);
+    });
+
     it('round-trips its state in a hidden line', () => {
         expect(readState(`x\n${writeState({ reviewed: 'abc', paused: true })}\n`)).toEqual({ reviewed: 'abc', paused: true });
         expect(readState('no state')).toEqual({});

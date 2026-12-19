@@ -1,7 +1,8 @@
 import { MAX_FILE_SIZE_BYTES } from '../../config/defaults.js';
 import { basename, extname, join } from 'path';
-import { FileScanner } from '../scanner.js';
-import { matchesRevision, reviewHead, changedPaths, readTextBlob, collectChanges, readForReview, type ChangeSet, type ReviewScope } from './git.js';
+import ignore from 'ignore';
+import { checkoutIgnores, FileScanner } from '../scanner.js';
+import { revisionIgnores, matchesRevision, reviewHead, changedPaths, readTextBlob, collectChanges, readForReview, type ChangeSet, type ReviewScope } from './git.js';
 import type { AIProvider } from '../../ai/provider.js';
 import type { ReceiptOrigin } from './receipt.js';
 import { verifyFindings, type ReviewedSuggestion } from './verify.js';
@@ -27,14 +28,20 @@ export interface ReviewTarget {
 export async function prepareReview(root: string, scope: ReviewScope, maxFiles = 25, pathFilters: string[] = [],
     onSkip?: (file: string, reason: string) => void,
     offset = 0,
-    ignoreRules?: string[]
+    ignoreRules?: string[],
+    initialIgnores?: string[]
 ): Promise<ReviewTarget> {
     if (!Number.isSafeInteger(maxFiles) || maxFiles < 1) throw new Error('--max-files must be a positive integer');
     const head = reviewHead(root);
     // Stable sort preserves Git order within each group, including before snapshot capture.
     const paths = changedPaths(root, scope).sort((a, b) => Number(a.deleted) - Number(b.deleted));
     const scanner = new FileScanner(root);
-    const scanned = await scanner.scan(ignoreRules);
+    // Match each revision separately. A negation in one cannot reopen a private path in another.
+    const restrictions = ignoreRules === undefined ? [] : [
+        initialIgnores ?? [], checkoutIgnores(root), revisionIgnores(root, 'HEAD'),
+    ].map(rules => ignore().add(rules.join('\n')));
+    const privatePath = (file: string) => restrictions.some(rules => rules.ignores(file));
+    const scanned = await scanner.scan(ignoreRules, privatePath);
     const metadata = new Map(scanned.files
         .map((f) => [f.relativePath.replace(/\\/g, '/'), f] as const)
         .filter(([file]) => passesPathFilters(file, pathFilters)));
@@ -49,6 +56,10 @@ export async function prepareReview(root: string, scope: ReviewScope, maxFiles =
         if (!passesPathFilters(file, pathFilters)) {
             onSkip?.(file, 'path filter');
             continue;
+        }
+        // Never convert an unmet requirement into a successful exclusion, even beyond the cap.
+        if (privatePath(file) && scanner.allowsBlob(file)) {
+            throw new Error('Incomplete required review. Checkout or HEAD ignore rules block a required path. Reconcile privacy rules with the base policy before retrying.');
         }
         if (!blob) {
             if (metadata.has(file)) reviewable.push(file);

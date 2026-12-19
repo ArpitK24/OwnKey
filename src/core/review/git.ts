@@ -25,14 +25,23 @@ function git(cwd: string, args: string[]): string {
 }
 
 /** Read policy from the base tree even if Actions already checked out a merge or PR head. */
-export function basePolicy(root: string, ref: string) {
+function policyReader(root: string, ref: string) {
     const commit = git(root, ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}']).trim();
-    const read = (name: string) => {
+    return (name: string) => {
         const entry = git(root, ['ls-tree', commit, '--', name]);
         if (!entry) return undefined;
         if (!entry.startsWith('100')) throw new Error('Expected a regular policy file at ' + name);
         return git(root, ['show', commit + ':' + name]);
     };
+}
+
+export function revisionIgnores(root: string, ref: string): string[] {
+    const read = policyReader(root, ref);
+    return ['.gitignore', '.ownkeyignore'].map(name => read(name) ?? '');
+}
+
+export function basePolicy(root: string, ref: string) {
+    const read = policyReader(root, ref);
     return {
         config: readRepoConfig(read),
         ignoreRules: ['.gitignore', '.ownkeyignore'].map(name => read(name) ?? ''),

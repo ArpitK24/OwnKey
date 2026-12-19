@@ -17,9 +17,10 @@ let root: string;
 const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const summary = () => gh.state.issueComments.find(c => c.user.type === 'Bot' && c.body.startsWith(SUMMARY_MARKER)).body;
 const review = (over: Partial<PullReviewOptions> = {}) => reviewPull({ ...options, ...over });
-const command = (body: string, login = 'maintainer') => handleConversation({
+let nextId = 200;
+const command = (body: string, login = 'maintainer', id = nextId++) => handleConversation({
     ...options, client: options.client!, eventName: 'issue_comment',
-    event: { issue: { number: 8, pull_request: {} }, comment: { id: 123, body, user: { login } } },
+    event: { issue: { number: 8, pull_request: {} }, comment: { id, body, user: { login } } },
 });
 
 beforeEach(async () => {
@@ -141,8 +142,6 @@ it('runs a required review despite PR-controlled skips, exclusions and display f
     writeFileSync(join(root, '.ownkey.yml'), [
         'reviews:', '  auto_review:', '    enabled: false', '  path_filters: ["!*.js"]', '  severity: critical',
     ].join('\n'));
-    writeFileSync(join(root, '.gitignore'), 'a.js\n');
-    writeFileSync(join(root, '.ownkeyignore'), 'b.js\n');
     git('add', '.');
     git('commit', '-qm', 'change review rules');
     gh.state.pull.head.sha = git('rev-parse', 'HEAD');
@@ -232,4 +231,99 @@ it('blocks read-only commenters before using the model or writing to GitHub', as
     expect(model.state.prompts).toHaveLength(prompts);
     expect(gh.state.requests.slice(start).every(r => r.method === 'GET')).toBe(true);
     expect(summary()).toBe(before);
+});
+
+it.each([
+    ['.gitignore', 'a.js'],
+    ['.ownkeyignore', 'b.js'],
+    ['.ownkeyignore', 'deleted.js'],
+])('blocks gated review before any model call when %s hides required %s', async (name, file) => {
+    writeFileSync(join(root, name), file + '\n');
+    git('add', '-f', name);
+    git('commit', '-qm', 'add privacy restriction');
+    gh.state.pull.head.sha = git('rev-parse', 'HEAD');
+    // A local exception must not undo the restriction committed to the head.
+    writeFileSync(join(root, name), '!' + file + '\n');
+    await expect(review({ failOn: 'high' })).rejects.toThrow('Incomplete required review');
+    expect(model.state.prompts).toEqual([]);
+    expect(gh.state.issueComments).toEqual([]);
+});
+
+it('denies checkout-only private context to agent tools and blocks newly hidden required files', async () => {
+    writeFileSync(join(root, 'private-context.js'), 'const privateValue = 42;\n');
+    writeFileSync(join(root, '.ownkeyignore'), 'private-context.js\n');
+    await review({ failOn: 'high', maxFiles: 5 });
+    expect(model.state.prompts.join(' ')).not.toMatch(/private-context|privateValue/);
+    const count = model.state.prompts.length;
+    writeFileSync(join(root, '.ownkeyignore'), 'b.js\n');
+    await expect(review({ failOn: 'high' })).rejects.toThrow('Incomplete required review');
+    expect(model.state.prompts).toHaveLength(count);
+});
+
+it('recovers the reply without spending another batch on the same comment', async () => {
+    await review();
+    const client = options.client!;
+    vi.spyOn(client, 'createIssueComment').mockRejectedValueOnce(new Error('reply unavailable'));
+    await expect(command('@ownkey review', 'maintainer', 17)).rejects.toThrow('reply unavailable');
+    expect(readState(summary()).batch?.done).toBe(2);
+    const count = model.state.prompts.length;
+    expect((await command('@ownkey review', 'maintainer', 17)).reply).toContain('already processed');
+    expect(model.state.prompts).toHaveLength(count);
+    expect(readState(summary()).batch?.done).toBe(2);
+    expect((await command('@ownkey review', 'maintainer', 18)).reply).toContain('3 of 3');
+    await command('@ownkey full review', 'maintainer', 19);
+    await command('@ownkey review', 'maintainer', 17);
+    expect(readState(summary()).batch?.done).toBe(1);
+});
+
+it('leaves a command retryable when only the preliminary journal was saved', async () => {
+    vi.spyOn(options.client!, 'updateIssueComment').mockRejectedValueOnce(new Error('commit failed'));
+    await expect(command('@ownkey review', 'maintainer', 22)).rejects.toThrow('commit failed');
+    expect(readState(summary()).batch?.done).toBe(0);
+    await command('@ownkey review', 'maintainer', 22);
+    expect(readState(summary()).batch?.done).toBe(1);
+    expect(gh.state.reviews).toHaveLength(1);
+});
+
+it('migrates an existing batch and ignores a rollback client writing a legacy summary', async () => {
+    const legacy = '<!-- ownkey-review -->';
+    await review();
+    const first = gh.state.issueComments[0];
+    first.body = first.body.replace(SUMMARY_MARKER, legacy);
+    await command('@ownkey review');
+    expect(first.body.startsWith(SUMMARY_MARKER)).toBe(true);
+    expect(gh.state.issueComments.some(c => c.body.startsWith(legacy))).toBe(false);
+    gh.state.issueComments.unshift({ id: 99, user: first.user, body: legacy + '\nOld CLI summary' });
+    expect((await review()).progress).toMatchObject({ reviewed: 3, confirmed: 3, files: ['deleted.js'] });
+    expect(summary()).toContain('Check a.js');
+});
+
+it('rejects shrinking a pending window and keeps its confirmations through a larger retry', async () => {
+    model.state.findings.push({ ...model.state.findings[1], content: 'Another issue', type: 'performance' });
+    model.state.verificationLimit = 2;
+    expect((await review({ maxFiles: 2 })).progress).toMatchObject({ retry: true, confirmed: 2, reviewed: 0 });
+    const before = summary();
+    const count = model.state.prompts.length;
+    await expect(review({ maxFiles: 1 })).rejects.toThrow('Cannot shrink');
+    expect(summary()).toBe(before);
+    expect(model.state.prompts).toHaveLength(count);
+    model.state.verificationLimit = Infinity;
+    expect((await review({ maxFiles: 3 })).progress).toMatchObject({ confirmed: 4, reviewed: 3 });
+    expect(readState(summary()).batch?.notes).toHaveLength(4);
+});
+
+it('preserves the initial checkout privacy boundary when Actions switches to the PR head', async () => {
+    const base = gh.state.pull.base.sha;
+    git('branch', 'feature');
+    git('checkout', '-q', '-B', 'main', base);
+    git('update-ref', 'refs/pull/8/head', gh.state.pull.head.sha);
+    git('remote', 'add', 'origin', root);
+    git('checkout', '-q', '--detach', base);
+    writeFileSync(join(root, '.ownkeyignore'), 'a.js\n');
+    git('add', '.ownkeyignore');
+    git('commit', '-qm', 'initial checkout privacy');
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    await expect(review({ failOn: 'high' })).rejects.toThrow('Incomplete required review');
+    expect(git('rev-parse', 'HEAD')).toBe(gh.state.pull.head.sha);
+    expect(model.state.prompts).toEqual([]);
 });

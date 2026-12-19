@@ -4,8 +4,21 @@ import { coverageMessage, type Finding } from '../review/report.js';
 import { renderReceipts } from './receipts.js';
 import type { PullSummary } from './summary.js';
 
-/** Marks OwnKey's summary comment; the same marker 1.1 used, so old comments are updated in place. */
-export const SUMMARY_MARKER = '<!-- ownkey-review -->';
+/** Older clients replace any legacy summary they recognize, dropping unknown state. */
+export const LEGACY_MARKER = '<!-- ownkey-review -->';
+export const SUMMARY_MARKER = '<!-- ownkey-review-v2 -->';
+
+export interface CommandId {
+    source: 'issue' | 'review';
+    id: number;
+}
+
+const COMMAND_LIMIT = 128;
+
+function validIds(ids: unknown): ids is number[] {
+    return Array.isArray(ids) && ids.length <= COMMAND_LIMIT &&
+        ids.every((id, i) => Number.isSafeInteger(id) && id > 0 && (!i || id > ids[i - 1]));
+}
 
 /** What the bot remembers between runs, kept in a hidden line of its summary comment. */
 export interface BotState {
@@ -14,6 +27,20 @@ export interface BotState {
     /** Set with "@ownkey pause", cleared with "@ownkey resume" */
     paused?: boolean;
     batch?: Batch;
+    commands?: Record<CommandId['source'], number[]>;
+}
+
+// Keep the two GitHub ID spaces separate. Allow out-of-order delivery within the
+// retained range and reject stale IDs below it instead of reapplying an old command.
+export function commandSeen(state: BotState, command: CommandId): boolean {
+    const ids = state.commands?.[command.source] ?? [];
+    return ids.includes(command.id) || (ids.length === COMMAND_LIMIT && command.id < ids[0]);
+}
+
+export function recordCommand(state: BotState, command: CommandId): BotState {
+    const commands = state.commands ?? { issue: [], review: [] };
+    const ids = [...commands[command.source], command.id].sort((a, b) => a - b).slice(-COMMAND_LIMIT);
+    return { ...state, commands: { ...commands, [command.source]: ids } };
 }
 
 export const STATE_RE = /<!-- ownkey:state ([A-Za-z0-9+/=]+) -->\s*$/;
@@ -27,6 +54,8 @@ export function readState(body: string | undefined): BotState {
         return {
             ...(typeof s.reviewed === 'string' && /^[0-9a-f]{3,64}$/.test(s.reviewed) ? { reviewed: s.reviewed } : {}),
             ...(s.paused === true ? { paused: true } : {}),
+            ...(validIds(s.commands?.issue) && validIds(s.commands?.review)
+                ? { commands: { issue: s.commands.issue, review: s.commands.review } } : {}),
             ...(validBatch(s.batch) ? { batch: s.batch } : {}),
         };
     } catch {
