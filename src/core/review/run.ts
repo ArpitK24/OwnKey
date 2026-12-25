@@ -1,7 +1,8 @@
 import { MAX_FILE_SIZE_BYTES } from '../../config/defaults.js';
 import { basename, extname, join } from 'path';
-import { FileScanner } from '../scanner.js';
-import { matchesRevision, reviewHead, changedPaths, readTextBlob, collectChanges, readForReview, type ChangeSet, type ReviewScope } from './git.js';
+import ignore from 'ignore';
+import { checkoutIgnores, FileScanner } from '../scanner.js';
+import { revisionIgnores, matchesRevision, reviewHead, changedPaths, readTextBlob, collectChanges, readForReview, type ChangeSet, type ReviewScope } from './git.js';
 import type { AIProvider } from '../../ai/provider.js';
 import type { ReceiptOrigin } from './receipt.js';
 import { verifyFindings, type ReviewedSuggestion } from './verify.js';
@@ -25,18 +26,27 @@ export interface ReviewTarget {
 
 /** Work out which changed files to review, honouring .gitignore/.ownkeyignore, size and binary rules. */
 export async function prepareReview(root: string, scope: ReviewScope, maxFiles = 25, pathFilters: string[] = [],
-    onSkip?: (file: string, reason: string) => void
+    onSkip?: (file: string, reason: string) => void,
+    offset = 0,
+    ignoreRules?: string[],
+    initialIgnores?: string[]
 ): Promise<ReviewTarget> {
     if (!Number.isSafeInteger(maxFiles) || maxFiles < 1) throw new Error('--max-files must be a positive integer');
     const head = reviewHead(root);
     // Stable sort preserves Git order within each group, including before snapshot capture.
     const paths = changedPaths(root, scope).sort((a, b) => Number(a.deleted) - Number(b.deleted));
     const scanner = new FileScanner(root);
-    const scanned = await scanner.scan();
+    // Match each revision separately. A negation in one cannot reopen a private path in another.
+    const restrictions = ignoreRules === undefined ? [] : [
+        initialIgnores ?? [], checkoutIgnores(root), revisionIgnores(root, 'HEAD'),
+    ].map(rules => ignore().add(rules.join('\n')));
+    const privatePath = (file: string) => restrictions.some(rules => rules.ignores(file));
+    const scanned = await scanner.scan(ignoreRules, privatePath);
     const metadata = new Map(scanned.files
         .map((f) => [f.relativePath.replace(/\\/g, '/'), f] as const)
         .filter(([file]) => passesPathFilters(file, pathFilters)));
     const snapshots = new Map<string, string>();
+    const reviewable: string[] = [];
     for (const { file, deleted, regular, blob } of paths) {
         if (!regular) {
             onSkip?.(file, 'non-regular file');
@@ -47,8 +57,13 @@ export async function prepareReview(root: string, scope: ReviewScope, maxFiles =
             onSkip?.(file, 'path filter');
             continue;
         }
+        // Never convert an unmet requirement into a successful exclusion, even beyond the cap.
+        if (privatePath(file) && scanner.allowsBlob(file)) {
+            throw new Error('Incomplete required review. Checkout or HEAD ignore rules block a required path. Reconcile privacy rules with the base policy before retrying.');
+        }
         if (!blob) {
-            if (!metadata.has(file)) onSkip?.(file, scanner.exclusion(file) ?? 'unavailable');
+            if (metadata.has(file)) reviewable.push(file);
+            else onSkip?.(file, scanner.exclusion(file) ?? 'unavailable');
             continue;
         }
         // A working copy may be missing, recreated or different from the index.
@@ -63,11 +78,12 @@ export async function prepareReview(root: string, scope: ReviewScope, maxFiles =
             path: join(root, file), relativePath: file, extension: extname(file),
             size: Buffer.byteLength(text), lastModified: new Date(0),
         });
-        if (snapshots.size < maxFiles) snapshots.set(file, deleted ? text.replace(/^(.+)$/gm, '[deleted] $1') : text);
+        reviewable.push(file);
+        if (reviewable.length > offset && reviewable.length - offset <= maxFiles) snapshots.set(file, deleted ? text.replace(/^(.+)$/gm, '[deleted] $1') : text);
     }
-    const reviewable = paths.map(({ file }) => file).filter((f) => metadata.has(f));
-    const selected = reviewable.slice(0, maxFiles);
-    for (const skipped of reviewable.slice(selected.length)) {
+    const selected = reviewable.slice(offset, offset + maxFiles);
+    for (const earlier of reviewable.slice(0, offset)) metadata.delete(earlier);
+    for (const skipped of reviewable.slice(offset + selected.length)) {
         onSkip?.(skipped, 'max-files');
         metadata.delete(skipped);
         snapshots.delete(skipped);

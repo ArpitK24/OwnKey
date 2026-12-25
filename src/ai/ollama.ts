@@ -25,7 +25,7 @@ export class OllamaProvider extends AIProvider {
     private baseUrl: string;
 
     constructor(apiKey?: string, model?: string, baseUrl?: string) {
-        super(apiKey, model);
+        super(apiKey, model, baseUrl || 'http://localhost:11434');
         this.baseUrl = baseUrl || 'http://localhost:11434';
     }
 

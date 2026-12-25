@@ -116,7 +116,7 @@ describe('ownkey pr', () => {
         expect(summary).toContain(url);
         expect(summary).toContain('checked');
         expect(model.state.prompts.slice(start).filter(p => p.includes('double-checking another reviewer'))).toHaveLength(1);
-        expect(summary.startsWith('<!-- ownkey-review -->')).toBe(true);
+        expect(summary.startsWith('<!-- ownkey-review-v2 -->')).toBe(true);
         expect(summary).toContain('**Estimated review effort:** 2/5 (about 8 min)');
         expect(summary).toContain('### Worth a close look');
         expect(summary).toContain('```mermaid');
@@ -285,7 +285,7 @@ describe('ownkey pr', () => {
             const args = ['pr', 'review', '--pr', '7', '--repo', 'o/r', '--fail-on', 'high'];
             const incomplete = await ownkey(args, { home, cwd: repo, env });
             expect(incomplete.code, incomplete.out).toBe(0);
-            const summary = gh.state.issueComments[0].body;
+            const summary = gh.state.issueComments.find(c => c.body.startsWith('<!-- ownkey-gate -->')).body;
             expect(summary).toContain('No new confirmed findings');
             expect(summary).toContain('Unverified findings');
             expect(summary).not.toContain('Why OwnKey confirmed this');
@@ -367,10 +367,11 @@ describe('ownkey pr', () => {
         git(repo, 'add', 'src');
         git(repo, 'commit', '-qm', 'delete old and add live');
         gh.state.pull.head.sha = git(repo, 'rev-parse', 'HEAD');
-        const config = join(repo, '.ownkey.yml');
-        writeFileSync(config, 'reviews:\n  path_filters: ["src/old.js", "src/z-live.js"]\n');
+        const previousBase = gh.state.pull.base.sha;
+        const prior = git(repo, 'rev-parse', 'HEAD^');
+        gh.state.pull.base.sha = prior;
         try {
-            for (const args of [['pr', 'review', '--pr', '7', '--repo', 'o/r'], ['review', '--base', 'main', '--format', 'json']]) {
+            for (const args of [['pr', 'review', '--pr', '7', '--repo', 'o/r'], ['review', '--base', prior, '--format', 'json']]) {
                 const run = (limit: string) => ownkey([...args, '--max-files', limit, '--fail-on', 'high'], { home, cwd: repo, env });
                 model.state.findings = [];
                 for (let i = 0; i < 2; i++) {
@@ -387,7 +388,34 @@ describe('ownkey pr', () => {
                 expect((await run('1')).code).toBe(1);
             }
         } finally {
-            unlinkSync(config);
+            gh.state.pull.base.sha = previousBase;
+        }
+    });
+
+    it('exits 2 on both gated CLI paths before sending a checkout-private change', async () => {
+        const ignore = join(repo, '.ownkeyignore');
+        writeFileSync(ignore, 'src/orders.js\n');
+        const count = model.state.prompts.length;
+        try {
+            for (const args of [['pr', 'review', '--pr', '7', '--repo', 'o/r'], ['review', '--base', 'main']]) {
+                const result = await ownkey([...args, '--fail-on', 'high'], { home, cwd: repo, env });
+                expect(result.code, result.out).toBe(2);
+                expect(result.out).toContain('Incomplete required review');
+                expect(model.state.prompts).toHaveLength(count);
+            }
+        } finally {
+            unlinkSync(ignore);
+        }
+    });
+
+    it('fails both CLI gates when reporting severity hides a confirmed finding', async () => {
+        const args = ['--severity', 'critical', '--fail-on', 'high'];
+        model.state.findings = [FINDINGS[0]];
+        for (const command of [['pr', 'review', '--pr', '7', '--repo', 'o/r', '--dry-run'], ['review', '--base', 'main', '--format', 'json']]) {
+            const result = await ownkey([...command, ...args], { home, cwd: repo, env });
+            expect(result.code, result.out).toBe(1);
+            expect(result.stderr).toContain('confirmed issues');
+            expect(result.stdout).not.toContain(FINDINGS[0].content);
         }
     });
 

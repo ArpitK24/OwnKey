@@ -53,6 +53,10 @@ permissions:
   issues: write
   security-events: write
 
+concurrency:
+  group: ownkey-${{ github.event.pull_request.number || github.event.issue.number }}
+  queue: max
+
 jobs:
   review:
     # Comments on issues (not pull requests) need nothing from OwnKey
@@ -86,6 +90,22 @@ Preview the whole thing locally before you push, with no GitHub access at all:
 ```bash
 ownkey pr review --base origin/main
 ```
+
+### Review a large pull request in batches
+
+Set `max-files: 25` in the Action or `reviews.max_files: 25` in the repository configuration. With 63 eligible files, the first posted review covers 25. A user with repository write access can comment `@ownkey review` twice to reach 50 and then 63. Wait for each update before continuing if your GitHub installation lacks `queue: max`. The latest summary shows the current batch, the remaining count and short descriptions of earlier confirmed issues. Earlier inline comments stay in their threads. Long lists are shortened to fit GitHub's comment limit.
+
+- Required PR checks (`fail-on`) determine required coverage from the base commit, run even when automatic reviews are paused, and check all confirmed findings regardless of reporting severity. They publish a separate summary and never advance conversation progress. Increase the file limit to cover the whole PR for a required check.
+- The base, initial checkout, PR head and current checkout can each restrict model access through `.gitignore` and `.ownkeyignore`. If a required path is private, the check stops before contacting the model and exits with code 2. Review the policy change separately before retrying. Private context files are also unavailable to review tools.
+- Except for help, comment commands require repository write access. OwnKey checks the comment author's permission before acting.
+- The summary comment holds progress. Use a writable token and serialize runs per PR as in the example above. Local previews and dry runs do not save progress.
+- `@ownkey review` continues the current range. `@ownkey full review` restarts from the first batch. `@ownkey resume` only turns automatic reviews back on. A summary refresh does not advance coverage.
+- A new push restarts the unfinished range from the last completed checkpoint. A changed base, model, review policy or eligible file list invalidates partial progress. Incomplete verification retries the same batch. If confirmations are pending, retry with the original file limit or a larger one. A smaller retry could count the same finding twice.
+- Rerunning a job after a failed reply cannot advance the same review command twice. Post a new comment to request the next batch. The summary keeps the latest 128 review command IDs per comment type and skips older IDs.
+- Upgrade all posting clients together. The first update migrates the summary to a versioned marker. Older clients may post a separate summary during rollback. When you upgrade again, OwnKey resumes from the versioned summary and ignores later legacy updates. Preserve that comment until you finish the review.
+- JSON includes `progress.reviewed`, `total`, `remaining`, `confirmed`, `files` and `retry` for batched reviews. Findings, receipts and SARIF describe the current run. Save each run's artifacts for complete detail.
+
+**Required checks** run independently. A `--fail-on` run checks the full range from the beginning every time. Completing a conversation review cannot clear a required check. If the gate exits 3, raise the limit to cover all eligible files and rerun the check.
 
 ### Inspect a Review Receipt
 
