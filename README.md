@@ -6,7 +6,7 @@
 
 <p align="center">
   Every finding is investigated in your repository and double-checked against the real code before it is posted. Summaries, inline one-click fixes, incremental reviews and <code>@ownkey</code> chat, all from your own GitHub Actions.<br>
-  No vendor reading your code, no seats to buy, no app to install on your organization. Any model from OpenAI, Anthropic, Gemini, or Ollama.
+  Choose OpenAI, Anthropic, Gemini, or Ollama. Review content goes to your configured provider. Use a local Ollama model to keep inference on your machine.
 </p>
 
 <p align="center">
@@ -281,6 +281,14 @@ review  ->  apply --verify  ->  undo
 npm install -g ownkey
 ownkey --version
 ```
+
+### Upgrading to 1.7.0
+
+Upgrade shared CLI installations and GitHub workflows together. Back up settings and credentials before changing provider settings. Keep the PR summary comment so OwnKey can resume unfinished reviews.
+
+The GitHub Action and the CLI have separate versions. For a reproducible setup, use `ArpitK24/OwnKey@v1.7.0` with `version: '1.7.0'` under `with`. The floating `@v1` Action installs the latest npm release by default.
+
+After upgrading, run `ownkey doctor --offline` in a repository to check configuration and preview coverage. See the [release notes](https://github.com/ArpitK24/OwnKey/blob/main/CHANGELOG.md#170) for credential and review changes.
 
 ## Quick start
 
