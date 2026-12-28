@@ -81,6 +81,7 @@ export class LocalStorage {
         projectName: string,
         suggestions: Suggestion[]
     ): Promise<StoredSuggestion[]> {
+        projectPath = projectPath.replace(/\\/g, '/');
         await this.init();
 
         const timestamp = Date.now();
@@ -179,7 +180,10 @@ export class LocalStorage {
      */
     async loadSuggestionsForProject(projectPath: string): Promise<StoredSuggestion[]> {
         const all = await this.loadAllSuggestions();
-        return all.filter(s => s.projectPath === projectPath);
+        const normalized = projectPath.replace(/\\/g, '/');
+        // Backward compatibility: older suggestions may have been saved with Windows
+        // backslashes before this normalization was added. Normalize both sides.
+        return all.filter(s => s.projectPath.replace(/\\/g, '/') === normalized);
     }
 
     /**

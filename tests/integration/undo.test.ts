@@ -70,7 +70,7 @@ it('reports failed storage writes and retries cleanup without overwriting later 
         };
         require('node:module').syncBuiltinESMExports();
     `);
-    const failed = await ownkey(['undo', '--last', '--yes'], { home, env: { NODE_OPTIONS: `--require="${hook}"` } });
+    const failed = await ownkey(['undo', '--last', '--yes'], { home, env: { NODE_OPTIONS: `--require="${hook.replace(/\\/g, '/')}"` } });
     expect(failed.code, failed.out).toBe(1);
     expect(failed.out).toContain('cleanup pending');
     expect(readFileSync(file, 'utf8')).toBe('before');

@@ -8,6 +8,37 @@ import { expect, it } from 'vitest';
 const steps = parse(readFileSync('action.yml', 'utf8')).runs.steps;
 const step = (id: string) => steps.find((s: { id: string }) => s.id === id);
 
+// On Windows, PATH may resolve `bash` to WSL bash (C:\Windows\system32\bash.exe) which
+// does not honour env vars or variable assignments. Use Git Bash when available.
+const BASH = (() => {
+    if (process.platform !== 'win32') return 'bash';
+    const candidates = [
+        'C:\\Program Files\\Git\\bin\\bash.exe',
+        'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
+    ];
+    const { existsSync } = require('fs');
+    for (const c of candidates) if (existsSync(c)) return c;
+    return 'bash';
+})();
+
+/** rmSync with retries for Windows file-locking (EBUSY/EPERM). */
+function rmDir(dir: string): void {
+    let lastError: Error | undefined;
+    for (let i = 0; i < 10; i++) {
+        try {
+            rmSync(dir, { recursive: true, force: true });
+            return;
+        } catch (error) {
+            lastError = error as Error;
+            if ((lastError.code !== 'EBUSY' && lastError.code !== 'EPERM') || i === 9) throw lastError;
+            // Windows may hold file handles briefly after a process exits; wait and retry.
+            const start = Date.now();
+            while (Date.now() - start < 100) { /* spin */ }
+        }
+    }
+    throw lastError;
+}
+
 it.each([
     ['true', 'anthropic', '', '', '', 0],
     ['true', 'anthropic', '', '', 'high', 1],
@@ -19,10 +50,16 @@ it.each([
     const dir = mkdtempSync(join(tmpdir(), 'ownkey-action-'));
     try {
         // Exit 42 proves that normal configuration was reached without running a real provider.
-        const result = spawnSync('bash', ['-ec', 'ownkey() { exit 42; }\n' + step('provider').run], {
+        // Export vars inside the script so they are visible to bash even when the host
+        // shell (e.g. WSL bash on Windows) does not inherit spawnSync env overrides.
+        const exported = [
+            ['OK_FORK', fork], ['OK_PROVIDER', provider], ['OK_ENDPOINT', endpoint],
+            ['OK_KEY', key], ['OK_FAIL_ON', gate], ['GITHUB_OUTPUT', 'outputs'],
+            ['GITHUB_STEP_SUMMARY', 'summary'],
+        ].map(([k, v]) => `export ${k}=${JSON.stringify(v)}`).join('\n');
+        const result = spawnSync(BASH, ['-ec', exported + '\nownkey() { exit 42; }\n' + step('provider').run], {
             cwd: dir, encoding: 'utf8',
-            env: { ...process.env, OK_FORK: fork, OK_PROVIDER: provider, OK_ENDPOINT: endpoint,
-                OK_KEY: key, OK_FAIL_ON: gate, GITHUB_OUTPUT: 'outputs', GITHUB_STEP_SUMMARY: 'summary' },
+            env: process.env,
         });
         expect(result.status, result.stderr).toBe(expected);
         if (expected !== 42) {
@@ -30,7 +67,7 @@ it.each([
             expect(step('review').if).toContain("steps.provider.outputs.skipped != 'true'");
         }
     } finally {
-        rmSync(dir, { recursive: true, force: true });
+        rmDir(dir);
     }
 });
 
