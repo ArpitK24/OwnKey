@@ -104,7 +104,7 @@ export class FileScanner {
 
         for (const entry of entries) {
             const fullPath = join(dirPath, entry.name);
-            const relativePath = relative(this.rootPath, fullPath);
+            const relativePath = relative(this.rootPath, fullPath).replace(/\\/g, '/');
 
             // Check if ignored
             if (this.ig.ignores(relativePath) || privatePath?.(relativePath.replace(/\\/g, '/'))) {

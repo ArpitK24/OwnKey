@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync, unlinkSync, symlinkSync } from 'fs';
 import { join } from 'path';
 import { ownkey, makeHome } from '../helpers/cli';
 import { startMockOllama } from '../helpers/mock-ollama';
@@ -156,8 +156,16 @@ describe('ownkey review', () => {
     });
 
     it('does not duplicate pending suggestions across reviews', async () => {
-        const list = await ownkey(['apply', '--project', repo], { home, cwd: repo });
-        expect((list.out.match(/local-\d+-\d+/g) || []).length).toBe(1);
+        const alias = join(home, 'repo-alias');
+        symlinkSync(repo, alias, process.platform === 'win32' ? 'junction' : 'dir');
+        for (const project of [repo, alias]) {
+            const list = await ownkey(['apply', '--project', project], { home, cwd: repo });
+            expect(list.code, list.out).toBe(0);
+            const stored = JSON.parse(readFileSync(join(home, '.ownkey', 'storage', 'suggestions.json'), 'utf8'));
+            // This fixture contains synthetic repository paths and suggestions only.
+            const roots = stored.map((s: { projectPath: string }) => s.projectPath);
+            expect((list.out.match(/local-\d+-\d+/g) || []).length, `requested=${project}; stored=${JSON.stringify(roots)}; ${list.out}`).toBe(1);
+        }
     });
 
     it('apply --verify reverts when the check fails and keeps the change when it passes', async () => {
