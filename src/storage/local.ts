@@ -5,6 +5,7 @@ import { join } from 'path';
 import { homedir } from 'os';
 import { Suggestion } from '../types/index.js';
 import { logger } from '../utils/logger.js';
+import { projectIdentity, projectPathKey } from '../utils/project-path.js';
 
 export interface StoredSuggestion extends Suggestion {
     id: string;
@@ -81,7 +82,7 @@ export class LocalStorage {
         projectName: string,
         suggestions: Suggestion[]
     ): Promise<StoredSuggestion[]> {
-        projectPath = projectPath.replace(/\\/g, '/');
+        projectPath = projectPathKey(projectPath);
         await this.init();
 
         const timestamp = Date.now();
@@ -105,9 +106,10 @@ export class LocalStorage {
         // Group by project and limit to 100 per project
         const byProject = new Map<string, StoredSuggestion[]>();
         for (const s of filtered) {
-            const list = byProject.get(s.projectPath) || [];
+            const key = projectIdentity(s.projectPath);
+            const list = byProject.get(key) || [];
             list.push(s);
-            byProject.set(s.projectPath, list);
+            byProject.set(key, list);
         }
 
         // Keep only last 100 per project
@@ -180,10 +182,9 @@ export class LocalStorage {
      */
     async loadSuggestionsForProject(projectPath: string): Promise<StoredSuggestion[]> {
         const all = await this.loadAllSuggestions();
-        const normalized = projectPath.replace(/\\/g, '/');
-        // Backward compatibility: older suggestions may have been saved with Windows
-        // backslashes before this normalization was added. Normalize both sides.
-        return all.filter(s => s.projectPath.replace(/\\/g, '/') === normalized);
+        const key = projectIdentity(projectPath);
+        // Resolve both sides, including old records, without rewriting them.
+        return all.filter(s => projectIdentity(s.projectPath) === key);
     }
 
     /**
@@ -253,7 +254,7 @@ export class LocalStorage {
         newestSuggestion: string | null;
     }> {
         const all = await this.loadAllSuggestions();
-        const projects = new Set(all.map(s => s.projectPath));
+        const projects = new Set(all.map(s => projectIdentity(s.projectPath)));
 
         const dates = all.map(s => new Date(s.createdAt).getTime()).sort();
 
