@@ -1,5 +1,5 @@
 name: OwnKey Review
-description: AI pull request reviews on your own model key. Summary, walkthrough, inline comments with one-click fixes, incremental reviews, and @ownkey chat.
+description: "AI code reviews in your own CI with your model key: verified findings, inline fixes, resumable reviews, and PR chat."
 author: ArpitK24
 branding:
   icon: shield
