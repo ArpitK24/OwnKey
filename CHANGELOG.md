@@ -2,6 +2,32 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.0]
+
+### Added
+
+- Review Receipts show why the verifier confirmed a finding, with links to the reviewed revision when available. Expand the receipt in the PR summary or inspect it in JSON.
+- `ownkey doctor` checks provider connectivity, repository settings and review coverage. Use `--offline` to preview the selected and skipped files without contacting the provider.
+- Large PRs can resume in batches. Use `@ownkey review` to continue, or `@ownkey full review` to start over. The summary tracks progress and earlier confirmations.
+
+### Changed
+
+- Required PR checks always evaluate the full range up to the file limit. Only confirmed findings trip the severity threshold, even when the display filter hides them. A previous review cannot turn a failing rerun green.
+- Reviews report selected, excluded and over-limit files. The benchmark counts duplicate matches against precision, so earlier precision scores are not directly comparable.
+- Credential storage pairs keys with their provider endpoints. Interrupted resets can resume with `ownkey config --resume-reset`.
+
+### Fixed
+
+- Required checks use the base commit's review policy and stop before contacting the model if checkout or PR ignore rules block a required path. Fork PRs without a provider key skip optional reviews and fail required checks.
+- Reviews include deletions and staged content missing from the working tree. Partial reviews retain their progress across retries.
+- Undo checks for later edits before restoring files and can retry interrupted cleanup.
+
+### Upgrading from 1.6.x
+
+- Upgrade all clients sharing settings or posting on the same PR together. Back up settings and credentials before changing them. Older CLIs may no longer see the active provider after a credential update.
+- Preserve the versioned review summary during rollback. Comment commands other than help require write access. Serialize review runs per PR.
+- A required check that exceeds its file limit exits with code 3. Raise the limit and rerun the check. Completing batches in comments does not clear it.
+
 ## [1.6.2] - 2026-11-08
 
 ### Changed

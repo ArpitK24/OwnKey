@@ -1,6 +1,6 @@
 {
   "name": "ownkey",
-  "version": "1.6.2",
+  "version": "1.7.0",
   "description": "Self-hosted AI pull request reviewer that double-checks every finding: summaries, inline one-click fixes, incremental reviews and @ownkey chat in your own GitHub Actions, on your own OpenAI, Anthropic, Gemini or Ollama key",
   "main": "dist/index.js",
   "bin": {
@@ -20,6 +20,7 @@
   "files": [
     "dist/**/*",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "publishConfig": {
