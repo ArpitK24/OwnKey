@@ -151,18 +151,37 @@ export function describeScope(scope: ReviewScope): string {
 export function parseChangedLines(patch: string): Map<string, Array<[number, number]>> {
     const out = new Map<string, Array<[number, number]>>();
     let current: string | null = null;
+    // Track lines left in each hunk so a change line that starts with "++" or "--"
+    // is not taken for a file header.
+    let oldLeft = 0;
+    let newLeft = 0;
     for (const line of patch.split('\n')) {
-        if (line.startsWith('+++ ')) {
+        const inHunkBody = oldLeft > 0 || newLeft > 0;
+        if (!inHunkBody && line.startsWith('+++ ')) {
             const p = line.slice(4).trim();
             current = p === '/dev/null' ? null : p.replace(/^b\//, '');
             if (current && !out.has(current)) out.set(current, []);
             continue;
         }
-        const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
-        if (m && current) {
-            const start = parseInt(m[1], 10);
-            const count = m[2] === undefined ? 1 : parseInt(m[2], 10);
-            if (count > 0) out.get(current)!.push([start, start + count - 1]);
+        const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+        if (m) {
+            oldLeft = m[2] === undefined ? 1 : parseInt(m[2], 10);
+            newLeft = m[4] === undefined ? 1 : parseInt(m[4], 10);
+            if (current) {
+                const start = parseInt(m[3], 10);
+                if (newLeft > 0) out.get(current)!.push([start, start + newLeft - 1]);
+            }
+            continue;
+        }
+        if (inHunkBody) {
+            if (line.startsWith('+')) {
+                if (newLeft > 0) newLeft--;
+            } else if (line.startsWith('-')) {
+                if (oldLeft > 0) oldLeft--;
+            } else if (line.startsWith(' ') || line === '') {
+                if (oldLeft > 0) oldLeft--;
+                if (newLeft > 0) newLeft--;
+            }
         }
     }
     return out;

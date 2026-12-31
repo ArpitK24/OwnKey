@@ -68,6 +68,8 @@ export class FileScanner {
 
     async scan(ignoreRules?: string[], privatePath?: (file: string) => boolean): Promise<ScanResult> {
         this.exclusions.clear();
+        this.skippedFiles = [];
+        this.warnings = [];
         await this.initialize(ignoreRules);
 
         const files: FileMetadata[] = [];
