@@ -34,18 +34,12 @@ export class DiffParser {
         let currentDiff: ParsedDiff | null = null;
         let currentHunk: Hunk | null = null;
         let lineNumber = 0;
-        // Lines still expected in the current hunk. A removed line whose content
-        // starts with "-- " looks like "--- ", and an added "++ " looks like "+++ ";
-        // while the hunk has lines left, those are changes, not file headers.
-        let oldLeft = 0;
-        let newLeft = 0;
 
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
-            const inHunkBody = currentHunk !== null && (oldLeft > 0 || newLeft > 0);
 
             // File header: --- a/path/to/file.ts
-            if (line.startsWith('--- ') && !inHunkBody) {
+            if (line.startsWith('--- ')) {
                 if (currentDiff && currentHunk) {
                     currentDiff.hunks.push(currentHunk);
                 }
@@ -60,11 +54,9 @@ export class DiffParser {
                     hunks: [],
                 };
                 currentHunk = null;
-                oldLeft = 0;
-                newLeft = 0;
             }
             // File header: +++ b/path/to/file.ts
-            else if (line.startsWith('+++ ') && currentDiff && !inHunkBody) {
+            else if (line.startsWith('+++ ') && currentDiff) {
                 const newPath = DiffParser.cleanPath(line.substring(4)).replace(/^b\//, '');
                 currentDiff.newPath = newPath;
                 // A deletion diff ends in /dev/null: keep the real path
@@ -88,8 +80,6 @@ export class DiffParser {
                         changes: [],
                     };
                     lineNumber = parseInt(match[1], 10);
-                    oldLeft = currentHunk.oldLines;
-                    newLeft = currentHunk.newLines;
                 }
             }
             // Change lines
@@ -100,7 +90,6 @@ export class DiffParser {
                         content: line.substring(1),
                         lineNumber: lineNumber,
                     });
-                    if (newLeft > 0) newLeft--;
                 } else if (line.startsWith('-')) {
                     currentHunk.changes.push({
                         type: 'remove',
@@ -108,7 +97,6 @@ export class DiffParser {
                         lineNumber: lineNumber,
                     });
                     lineNumber++;
-                    if (oldLeft > 0) oldLeft--;
                 } else if (line.startsWith(' ') || line === '') {
                     // Models often strip the leading space from blank context lines
                     currentHunk.changes.push({
@@ -117,8 +105,6 @@ export class DiffParser {
                         lineNumber: lineNumber,
                     });
                     lineNumber++;
-                    if (oldLeft > 0) oldLeft--;
-                    if (newLeft > 0) newLeft--;
                 }
                 // '\\ No newline at end of file' and other noise are ignored
             }

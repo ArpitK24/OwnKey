@@ -41,9 +41,7 @@ export function anchorLine(s: Suggestion, changed?: Array<[number, number]>): nu
                 newLine = parseInt(h[1], 10);
                 continue;
             }
-            // Only lines after a hunk header are body; a "--- " or "+++ " there is
-            // removed "-- ..." or added "++ ..." code, not a file header.
-            if (!newLine) continue;
+            if (!newLine || raw.startsWith('+++') || raw.startsWith('---')) continue;
             if (raw.startsWith('+') || raw.startsWith('-')) return Math.max(1, newLine);
             newLine++;
         }

@@ -34,12 +34,10 @@ export interface SuggestedChange {
  */
 export function toSuggestedChange(diff: string, fileLines: string[]): SuggestedChange | undefined {
     if (!diff?.trim()) return undefined;
-    // Header lines (---/+++) live before the hunk. Inside it, a line starting with
-    // "--- " or "+++ " is a removed "-- ..." or added "++ ..." code line.
-    const body = diff.replace(/\r\n/g, '\n').split('\n');
-    const hunkAt = body.findIndex((l) => l.startsWith('@@'));
-    if (hunkAt === -1 || body.filter((l) => l.startsWith('@@')).length !== 1) return undefined;
-    const lines = body.slice(hunkAt + 1).filter((l) => !l.startsWith('\\'));
+    const body = diff.split('\n').filter((l) => !l.startsWith('---') && !l.startsWith('+++') && !l.startsWith('\\'));
+    const hunks = body.filter((l) => l.startsWith('@@')).length;
+    if (hunks !== 1) return undefined;
+    const lines = body.slice(body.findIndex((l) => l.startsWith('@@')) + 1);
     while (lines.length && lines[lines.length - 1] === '') lines.pop();
 
     // The changed block: removed and added lines, with no unchanged line between them
